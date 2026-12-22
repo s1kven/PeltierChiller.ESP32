@@ -39,13 +39,13 @@ Flow: `openspec-propose` → the user reviews → `openspec-apply-change` → bu
 the board → `openspec-archive-change`.
 
 - Do not start implementing until the user has approved the proposal.
-- If a feature has no spec yet, write one from the current code as part of its first change.
-  Do not write specs for features you are not changing.
+- Every existing feature has a spec. A new feature gets its own spec as part of its first
+  change.
 - If code and spec disagree, report it and ask which one is right.
 - Specs describe behaviour visible from outside (serial, SD card, pins), not classes.
 
-Planned feature names: `serial-protocol` (exists), `configuration`, `chiller-control`,
-`temperature-sensing`, `pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`.
+Features: `serial-protocol`, `configuration`, `chiller-control`, `temperature-sensing`,
+`pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`.
 
 ## Code map
 
