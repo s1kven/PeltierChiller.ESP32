@@ -1,0 +1,5 @@
+{
+  "name": "Digital potentiometer",
+  "author": "PeltierChiller",
+  "pins": ["VCC", "GND", "SCL", "SDA"]
+}

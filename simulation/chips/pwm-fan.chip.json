@@ -1,0 +1,5 @@
+{
+  "name": "PWM fan",
+  "author": "PeltierChiller",
+  "pins": ["VCC", "GND", "PWM", "TACHO"]
+}
