@@ -1,0 +1,19 @@
+[wokwi]
+version = 1
+firmware = '.pio/build/esp32doit-devkit-v1/firmware.bin'
+rfc2217ServerPort = 4000
+
+[[sdcard]]
+folder = 'simulation/sdcard'
+
+[[chip]]
+name = 'digital-potentiometer'
+binary = 'simulation/chips/digital-potentiometer.chip.wasm'
+
+[[chip]]
+name = 'bme280'
+binary = 'simulation/chips/bme280.chip.wasm'
+
+[[chip]]
+name = 'pwm-fan'
+binary = 'simulation/chips/pwm-fan.chip.wasm'

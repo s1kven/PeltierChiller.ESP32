@@ -45,7 +45,7 @@ the board → `openspec-archive-change`.
 - Specs describe behaviour visible from outside (serial, SD card, pins), not classes.
 
 Features: `serial-protocol`, `configuration`, `chiller-control`, `temperature-sensing`,
-`pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`.
+`pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`, `simulation` (Wokwi).
 
 ## Code map
 
@@ -59,6 +59,7 @@ Features: `serial-protocol`, `configuration`, `chiller-control`, `temperature-se
 | `src/Communication/Models/Configurations/` | one class per configuration section |
 | `src/Models/` | sensors, PWM devices, relay, button, enums |
 | `Configuration.json`, `Requests/` | example configuration and example messages |
+| `wokwi.toml`, `diagram.json`, `simulation/` | simulated device, its configuration, custom parts and test scenarios |
 
 ## Rules that are easy to break
 

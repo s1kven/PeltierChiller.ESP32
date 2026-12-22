@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "author": "PeltierChiller",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "wokwi-esp32-devkit-v1", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+
+    { "type": "wokwi-microsd-card", "id": "sd", "top": 220, "left": 160, "attrs": {} },
+
+    { "type": "wokwi-resistor", "id": "pullup", "top": -100, "left": 170, "attrs": { "value": "4700" } },
+    { "type": "wokwi-ds18b20", "id": "roomTemp", "top": -190, "left": 250, "attrs": { "deviceID": "010101010101", "temperature": "25" } },
+    { "type": "wokwi-ds18b20", "id": "caseTemp", "top": -190, "left": 330, "attrs": { "deviceID": "020202020202", "temperature": "30" } },
+    { "type": "wokwi-ds18b20", "id": "coldTemp", "top": -190, "left": 410, "attrs": { "deviceID": "030303030303", "temperature": "21" } },
+    { "type": "wokwi-ds18b20", "id": "hotTemp", "top": -190, "left": 490, "attrs": { "deviceID": "040404040404", "temperature": "29" } },
+    { "type": "wokwi-text", "id": "roomLabel", "top": -220, "left": 245, "attrs": { "text": "Room" } },
+    { "type": "wokwi-text", "id": "caseLabel", "top": -220, "left": 325, "attrs": { "text": "PC case" } },
+    { "type": "wokwi-text", "id": "coldLabel", "top": -220, "left": 405, "attrs": { "text": "Cold" } },
+    { "type": "wokwi-text", "id": "hotLabel", "top": -220, "left": 485, "attrs": { "text": "Hot" } },
+
+    { "type": "chip-bme280", "id": "bme", "top": 0, "left": 300, "attrs": { "temperature": "25", "humidity": "50", "pressure": "101325" } },
+    { "type": "chip-digital-potentiometer", "id": "digipot", "top": 100, "left": 300, "attrs": {} },
+    { "type": "chip-pwm-fan", "id": "fan", "top": 200, "left": 300, "attrs": {} },
+
+    { "type": "wokwi-ntc-temperature-sensor", "id": "ntc", "top": -120, "left": -260, "attrs": { "temperature": "25" } },
+    { "type": "wokwi-potentiometer", "id": "pcVoltage", "top": 0, "left": -230, "attrs": { "value": "0" } },
+    { "type": "wokwi-text", "id": "pcVoltageLabel", "top": -25, "left": -230, "attrs": { "text": "PC voltage" } },
+
+    { "type": "wokwi-pushbutton", "id": "powerButton", "top": 130, "left": -240, "attrs": { "color": "green", "key": "p", "label": "Power button" } },
+
+    { "type": "wokwi-led", "id": "chillerPsLed", "top": 220, "left": -260, "attrs": { "color": "blue", "label": "ChillerPs" } },
+    { "type": "wokwi-led", "id": "chillerLed", "top": 220, "left": -180, "attrs": { "color": "blue", "label": "Chiller" } },
+    { "type": "wokwi-led", "id": "powerSignalLed", "top": 220, "left": -100, "attrs": { "color": "red", "label": "PowerSignal" } },
+
+    { "type": "wokwi-resistor", "id": "chillerPsPulldown", "top": 310, "left": -270, "attrs": { "value": "10000" } },
+    { "type": "wokwi-resistor", "id": "chillerPulldown", "top": 310, "left": -190, "attrs": { "value": "10000" } },
+    { "type": "wokwi-resistor", "id": "powerSignalPulldown", "top": 310, "left": -110, "attrs": { "value": "10000" } }
+  ],
+  "connections": [
+    [ "esp:TX0", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX0", "$serialMonitor:TX", "", [] ],
+
+    [ "esp:3V3", "sd:VCC", "red", [] ],
+    [ "esp:GND.1", "sd:GND", "black", [] ],
+    [ "esp:D5", "sd:CS", "orange", [] ],
+    [ "esp:D18", "sd:SCK", "orange", [] ],
+    [ "esp:D19", "sd:DO", "orange", [] ],
+    [ "esp:D23", "sd:DI", "orange", [] ],
+
+    [ "esp:3V3", "pullup:1", "red", [] ],
+    [ "pullup:2", "esp:RX2", "green", [] ],
+    [ "esp:3V3", "roomTemp:VCC", "red", [] ],
+    [ "esp:3V3", "caseTemp:VCC", "red", [] ],
+    [ "esp:3V3", "coldTemp:VCC", "red", [] ],
+    [ "esp:3V3", "hotTemp:VCC", "red", [] ],
+    [ "esp:GND.1", "roomTemp:GND", "black", [] ],
+    [ "esp:GND.1", "caseTemp:GND", "black", [] ],
+    [ "esp:GND.1", "coldTemp:GND", "black", [] ],
+    [ "esp:GND.1", "hotTemp:GND", "black", [] ],
+    [ "esp:RX2", "roomTemp:DQ", "green", [] ],
+    [ "esp:RX2", "caseTemp:DQ", "green", [] ],
+    [ "esp:RX2", "coldTemp:DQ", "green", [] ],
+    [ "esp:RX2", "hotTemp:DQ", "green", [] ],
+
+    [ "esp:3V3", "bme:VCC", "red", [] ],
+    [ "esp:GND.1", "bme:GND", "black", [] ],
+    [ "esp:D22", "bme:SCL", "blue", [] ],
+    [ "esp:D21", "bme:SDA", "blue", [] ],
+    [ "esp:3V3", "digipot:VCC", "red", [] ],
+    [ "esp:GND.1", "digipot:GND", "black", [] ],
+    [ "esp:D22", "digipot:SCL", "blue", [] ],
+    [ "esp:D21", "digipot:SDA", "blue", [] ],
+
+    [ "esp:3V3", "fan:VCC", "red", [] ],
+    [ "esp:GND.1", "fan:GND", "black", [] ],
+    [ "esp:D2", "fan:PWM", "purple", [] ],
+    [ "esp:D4", "fan:TACHO", "purple", [] ],
+
+    [ "esp:3V3", "ntc:VCC", "red", [] ],
+    [ "esp:GND.2", "ntc:GND", "black", [] ],
+    [ "esp:D34", "ntc:OUT", "gray", [] ],
+    [ "esp:3V3", "pcVoltage:VCC", "red", [] ],
+    [ "esp:GND.2", "pcVoltage:GND", "black", [] ],
+    [ "esp:D35", "pcVoltage:SIG", "gray", [] ],
+
+    [ "esp:D26", "powerButton:1.r", "green", [] ],
+    [ "esp:GND.2", "powerButton:2.r", "black", [] ],
+    [ "esp:D32", "chillerPsLed:A", "blue", [] ],
+    [ "esp:GND.2", "chillerPsLed:C", "black", [] ],
+    [ "esp:D33", "chillerLed:A", "blue", [] ],
+    [ "esp:GND.2", "chillerLed:C", "black", [] ],
+    [ "esp:D27", "powerSignalLed:A", "red", [] ],
+    [ "esp:GND.2", "powerSignalLed:C", "black", [] ],
+    [ "esp:D32", "chillerPsPulldown:1", "blue", [] ],
+    [ "esp:GND.2", "chillerPsPulldown:2", "black", [] ],
+    [ "esp:D33", "chillerPulldown:1", "blue", [] ],
+    [ "esp:GND.2", "chillerPulldown:2", "black", [] ],
+    [ "esp:D27", "powerSignalPulldown:1", "red", [] ],
+    [ "esp:GND.2", "powerSignalPulldown:2", "black", [] ]
+  ]
+}
