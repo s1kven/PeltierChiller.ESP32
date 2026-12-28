@@ -2,8 +2,8 @@
 
 ## 1. Fix
 
-- [ ] 1.1 Add the pause to `readCommunicationDataTask` in `src/main.cpp` as described in `design.md`. Verify that `git diff` shows no other change in `src/`
-- [ ] 1.2 Verify that `pio test -e native` and `pio run` succeed, and write down the change in firmware size. The unit tests do not cover this fix, they only show that nothing else broke
+- [x] 1.1 Add the pause to `readCommunicationDataTask` in `src/main.cpp` as described in `design.md`. Verify that `git diff` shows no other change in `src/`
+- [x] 1.2 Verify that `pio test -e native` and `pio run` succeed, and write down the change in firmware size. The unit tests do not cover this fix, they only show that nothing else broke
 
 ## 2. Simulator
 
