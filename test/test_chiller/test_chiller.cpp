@@ -547,9 +547,11 @@ static void assertPcDoesNotStart(DynamicJsonDocument& configuration)
 {
 	device.powerOn(configuration);
 	device.pressPowerButton(200);
-	TEST_ASSERT_EQUAL(0, measurePowerSignal());
-	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	device.run(20);
 	TEST_ASSERT_TRUE(device.isChillerOn());
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	TEST_ASSERT_FALSE(device.isChillerOn());
 }
 
 void startPc_coldDs18b20IsNotConnected()
@@ -557,9 +559,23 @@ void startPc_coldDs18b20IsNotConnected()
 	board.setDs18b20(COLD_SENSOR, -127);
 	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
 	assertPcDoesNotStart(configuration);
+}
+
+// The start is cancelled after 9 seconds, and a new temperature is known after up to 4 seconds.
+void startPc_coldDs18b20IsConnectedAfterThePress()
+{
+	board.setDs18b20(COLD_SENSOR, -127);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	device.powerOn(configuration);
+	device.run(10000);
+	device.pressPowerButton(200);
+	device.run(4000);
+	TEST_ASSERT_TRUE(device.isChillerOn());
+	TEST_ASSERT_FALSE(device.isPowerSignalOn());
 
 	board.setDs18b20(COLD_SENSOR, 20);
 	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+	TEST_ASSERT_FALSE(device.isPowerSignalOn());
 }
 
 void startPc_oneOfTwoColdSensorsIsNotConnected()
@@ -1021,6 +1037,289 @@ void withoutMeasurement_integralIsKept()
 	assertValueStays(90, 20000);
 }
 
+// Requirement: Cancel the start without a measurement
+
+// ComputePidDelay + 2 * TemperatureSensorsRequestDelay of the base configuration
+static const uint32_t START_WAITING_TIME = 9000;
+
+// Checks in every round that the device cools at full power and does not start the PC.
+static void assertCoolsBeforeStart(uint32_t milliseconds, const char* name)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		device.run(10);
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), name);
+		TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+		TEST_ASSERT_EQUAL_MESSAGE(130, device.getPotentiometerValue(), name);
+	}
+}
+
+// Checks in every round that the chiller is off and the PC is not started.
+static void assertStaysOff(uint32_t milliseconds, const char* name)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		device.run(10);
+		TEST_ASSERT_FALSE_MESSAGE(device.isChillerOn(), name);
+		TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+	}
+}
+
+// Returns after how many milliseconds the start is cancelled.
+static uint32_t measureTimeUntilCancel(const char* name)
+{
+	uint32_t time = 0;
+	while (device.isChillerOn())
+	{
+		TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+		TEST_ASSERT_LESS_THAN_MESSAGE(60000, time, name);
+		device.run(10);
+		time += 10;
+	}
+	TEST_ASSERT_EQUAL_MESSAGE(10, device.getPotentiometerValue(), name);
+	return time;
+}
+
+// The cold circuit is 4 °C too warm in this configuration.
+static DynamicJsonDocument prepareCooling(const LostSensorCase& item)
+{
+	device.reset();
+	connectSensors(item);
+	board.setDs18b20(COLD_SENSOR, item.coldTemperature + 4);
+	return getCoolFirstConfiguration(item.chillerType, item.targetTemperature);
+}
+
+static void startCooling(DynamicJsonDocument& configuration, const char* name)
+{
+	device.powerOn(configuration);
+	device.run(15000);
+	device.pressPowerButton(200);
+	device.run(20);
+	assertCoolsBeforeStart(10000, name);
+}
+
+static void startCooling(const LostSensorCase& item)
+{
+	DynamicJsonDocument configuration = prepareCooling(item);
+	startCooling(configuration, item.name);
+}
+
+static const LostSensorCase& LOST_COLD_SENSOR = LOST_SENSOR_CASES[0];
+
+void cancelStart_sensorIsLost()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		startCooling(item);
+		item.disconnect();
+		uint32_t time = measureTimeUntilCancel(item.name);
+		TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(START_WAITING_TIME, time, item.name);
+		TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(READING_TIME + START_WAITING_TIME + 20, time, item.name);
+
+		assertStaysOff(60000, item.name);
+		TEST_ASSERT_EQUAL_MESSAGE(10, device.getPotentiometerValue(), item.name);
+	}
+}
+
+void cancelStart_waitingTime()
+{
+	static const uint32_t DELAYS[][2] = { { 5000, 2000 }, { 1000, 2000 }, { 5000, 4000 }, { 20000, 1000 } };
+	for (const uint32_t (&delays)[2] : DELAYS)
+	{
+		char name[60];
+		snprintf(name, sizeof(name), "ComputePidDelay %d, sensors %d", (int)delays[0], (int)delays[1]);
+		DynamicJsonDocument configuration = prepareCooling(LOST_COLD_SENSOR);
+		configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = delays[0];
+		configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = delays[1];
+		device.powerOn(configuration);
+		device.run(30000);
+		device.pressPowerButton(200);
+		device.run(20000);
+
+		LOST_COLD_SENSOR.disconnect();
+		uint32_t timeUntilFailedReading = 0;
+		while (device.getStatus(1)["Data"]["TemperatureSensors"][1]["Temperature"].as<float>() != -127)
+		{
+			TEST_ASSERT_LESS_THAN_MESSAGE(10000, timeUntilFailedReading, name);
+			device.run(10);
+			timeUntilFailedReading += 10;
+		}
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(20, delays[0] + 2 * delays[1], measureTimeUntilCancel(name), name);
+	}
+}
+
+void cancelStart_roomSensorIsNotNeeded()
+{
+	startCooling(LOST_COLD_SENSOR);
+	board.setDs18b20(ROOM_SENSOR, -127);
+	setRoomBme280(0, 0, 0);
+	assertCoolsBeforeStart(60000, "ChillerType 1");
+
+	board.setDs18b20(COLD_SENSOR, 21);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+void cancelStart_sensorIsNotConnectedWhenTheButtonIsPressed()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		DynamicJsonDocument configuration = prepareCooling(item);
+		item.disconnect();
+		device.powerOn(configuration);
+		device.run(20000);
+		TEST_ASSERT_FALSE_MESSAGE(device.isChillerOn(), item.name);
+
+		device.pressPowerButton(200);
+		device.run(20);
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), item.name);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(20, START_WAITING_TIME, measureTimeUntilCancel(item.name), item.name);
+		assertStaysOff(60000, item.name);
+	}
+}
+
+// The readings are every 2 seconds, so 8 seconds without the sensor are four failed readings.
+void cancelStart_readingsFail()
+{
+	for (uint32_t computePidDelay : { 1000, 5000 })
+	{
+		// With 1000 the device waits for 5 seconds, which is still longer than one failed reading.
+		uint32_t failingTime = computePidDelay == 1000 ? 2000 : 8000;
+		for (const LostSensorCase& item : LOST_SENSOR_CASES)
+		{
+			DynamicJsonDocument configuration = prepareCooling(item);
+			configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = computePidDelay;
+			startCooling(configuration, item.name);
+			for (int i = 0; i < 8; i++)
+			{
+				item.disconnect();
+				assertCoolsBeforeStart(failingTime, item.name);
+				connectSensors(item);
+				board.setDs18b20(COLD_SENSOR, item.coldTemperature + 4);
+				// Enough for one successful reading, at a different time in every round
+				assertCoolsBeforeStart(2250, item.name);
+			}
+
+			connectSensors(item);
+			// The calculated dew point is not exactly 14 °C.
+			board.setDs18b20(COLD_SENSOR, item.coldTemperature - 0.1);
+			TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, measurePowerSignal(), item.name);
+		}
+	}
+}
+
+void cancelStart_buttonIsPressedRightAfterPowerOn()
+{
+	for (uint32_t sensorsDelay : { 1000, 2000, 4000, 6000 })
+	{
+		for (uint32_t computePidDelay : { 1000, 5000 })
+		{
+			for (uint32_t pressTime : { 0, 500, 1500 })
+			{
+				char name[80];
+				snprintf(name, sizeof(name), "Sensors %d, ComputePidDelay %d, pressed after %d ms",
+					(int)sensorsDelay, (int)computePidDelay, (int)pressTime);
+				device.reset();
+				board.setDs18b20(COLD_SENSOR, 20);
+				DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+				configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = sensorsDelay;
+				configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = computePidDelay;
+				device.powerOn(configuration);
+				device.run(pressTime);
+				device.pressPowerButton(200);
+				uint32_t duration = measurePowerSignal();
+				duration += measurePowerSignal();
+				TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, duration, name);
+			}
+		}
+	}
+}
+
+void cancelStart_sensorIsConnectedAgain()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		startCooling(item);
+		item.disconnect();
+		measureTimeUntilCancel(item.name);
+
+		connectSensors(item);
+		board.setDs18b20(COLD_SENSOR, item.coldTemperature - 0.1);
+		assertStaysOff(60000, item.name);
+
+		device.pressPowerButton(300);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 300, measurePowerSignal(), item.name);
+	}
+}
+
+void cancelStart_pcWasTurnedOnInAnotherWay()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		startCooling(item);
+		item.disconnect();
+		device.setPcVoltage(12);
+		for (uint32_t time = 0; time < 60000; time += 10)
+		{
+			if (time == 30000)
+			{
+				TEST_ASSERT_EQUAL_MESSAGE(10, device.getPotentiometerValue(), item.name);
+				connectSensors(item);
+			}
+			device.run(10);
+			TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), item.name);
+			TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), item.name);
+		}
+		// The device follows the PC again.
+		device.setPcVoltage(0);
+		device.run(100);
+		TEST_ASSERT_FALSE_MESSAGE(device.isChillerOn(), item.name);
+	}
+}
+
+void cancelStart_pressIsAlreadyPassedOn()
+{
+	for (bool isCoolingFirst : { true, false })
+	{
+		device.reset();
+		board.setDs18b20(COLD_SENSOR, 20);
+		DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+		configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = isCoolingFirst;
+		device.powerOn(configuration);
+		device.run(10000);
+		device.pressPowerButton(18000);
+		device.run(20);
+		TEST_ASSERT_TRUE(device.isPowerSignalOn());
+
+		board.setDs18b20(COLD_SENSOR, -127);
+		uint32_t duration = measurePowerSignal();
+		duration += measurePowerSignal();
+		TEST_ASSERT_UINT32_WITHIN(50, 18000, duration);
+	}
+}
+
+// Without cooling first, a missing measurement never matters, also when the delays are missing in
+// the configuration and therefore 0.
+void cancelStart_optionIsOff()
+{
+	board.setDs18b20(COLD_SENSOR, -127);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = false;
+	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 0;
+	configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = 0;
+	device.powerOn(configuration);
+	device.run(10000);
+	device.pressPowerButton(200);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+void cancelStart_allSensorsWork()
+{
+	startCooling(LOST_COLD_SENSOR);
+	assertCoolsBeforeStart(1800000, "30 minutes");
+	board.setDs18b20(COLD_SENSOR, 21);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
 // Requirement: Potentiometer limits
 // getPotentiometerValue() also checks the I2C address, the register and the number of bytes.
 
@@ -1148,6 +1447,7 @@ int main()
 	RUN_TEST(startPc_roomIsNotMeasuredYet);
 	RUN_TEST(startPc_sensorsAreRequestedInTheFirstSecond);
 	RUN_TEST(startPc_coldDs18b20IsNotConnected);
+	RUN_TEST(startPc_coldDs18b20IsConnectedAfterThePress);
 	RUN_TEST(startPc_oneOfTwoColdSensorsIsNotConnected);
 	RUN_TEST(startPc_coldBme280IsNotConnected);
 	RUN_TEST(startPc_coldNtcHasAShortCircuit);
@@ -1173,6 +1473,17 @@ int main()
 	RUN_TEST(withoutMeasurement_oneReadingFails);
 	RUN_TEST(withoutMeasurement_sensorIsLostAndConnectedAgain);
 	RUN_TEST(withoutMeasurement_integralIsKept);
+	RUN_TEST(cancelStart_sensorIsLost);
+	RUN_TEST(cancelStart_waitingTime);
+	RUN_TEST(cancelStart_roomSensorIsNotNeeded);
+	RUN_TEST(cancelStart_sensorIsNotConnectedWhenTheButtonIsPressed);
+	RUN_TEST(cancelStart_readingsFail);
+	RUN_TEST(cancelStart_buttonIsPressedRightAfterPowerOn);
+	RUN_TEST(cancelStart_sensorIsConnectedAgain);
+	RUN_TEST(cancelStart_pcWasTurnedOnInAnotherWay);
+	RUN_TEST(cancelStart_pressIsAlreadyPassedOn);
+	RUN_TEST(cancelStart_optionIsOff);
+	RUN_TEST(cancelStart_allSensorsWork);
 	RUN_TEST(potentiometerLimits_valueIsTooHigh);
 	RUN_TEST(potentiometerLimits_valueIsTooLow);
 	RUN_TEST(chillerLoad_halfLoad);

@@ -232,6 +232,7 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		if (_powerButton->getLastPressMillis() > 0)
 		{
 			_state = Models::Enums::ChillerState::enabling;
+			_startWaitTimer = millis();
 		}
 		else
 		{
@@ -246,6 +247,19 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		digitalWrite(_chillerSignalPin, HIGH);
 		// A press that is being passed on is always finished, whatever the temperature does.
 		bool isPressStarted = _powerSignalTimer != _oldPowerSignalTimer;
+		if (!_isDelayEnablingPc || isPressStarted || areSensorsMeasured())
+		{
+			_startWaitTimer = millis();
+		}
+		// A DS18B20 has its first measurement only at the second reading.
+		else if (millis() - _startWaitTimer >= _computePidDelay + 2 * _sensorsRequestDelay)
+		{
+			// Without heat from the PC, cooling without a measurement can cause condensation.
+			setChillerLoad(_minPotentiometerValue);
+			_powerButton->setLastPressMillis(0);
+			_state = Models::Enums::ChillerState::off;
+			break;
+		}
 		if (_powerButton->getLastPressMillis() > 0 &&
 			(!_isDelayEnablingPc || isPressStarted || isTargetTemperatureReached()))
 		{

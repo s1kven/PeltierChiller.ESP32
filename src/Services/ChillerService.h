@@ -63,6 +63,7 @@ namespace Services
 		uint8_t _chillerLoadPercentage = 0;
 		bool _isWaitingForSensors = false;
 		uint32_t _sensorsWaitTimer = 0;
+		uint32_t _startWaitTimer = 0;
 		float _integral = 0;
 		float _prevErr = 0;
 
