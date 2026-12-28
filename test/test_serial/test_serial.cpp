@@ -46,6 +46,14 @@ static void powerOnWithMainConfiguration()
 	device.run(6000);
 }
 
+// It is rejected, because it has no sensors. The target temperature shows whether it is used.
+static DynamicJsonDocument getInvalidConfiguration()
+{
+	DynamicJsonDocument configuration = getChangedConfiguration(-8);
+	configuration["Data"].remove("TemperatureSensors");
+	return configuration;
+}
+
 static float getTargetTemperature(uint8_t requestType)
 {
 	return device.send(requestType)["Data"]["TargetTemperature"];
@@ -197,6 +205,19 @@ void readMainConfiguration_temporaryConfigurationIsActive()
 	TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
 }
 
+void readMainConfiguration_invalidConfigurationWasRejected()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument expected = getMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+
+	DynamicJsonDocument reply = device.send(21);
+
+	assertReply(reply, 21, true);
+	assertContainsJson(expected["Data"], reply["Data"]);
+}
+
 // Requirement: Soft reset
 
 void softReset_restart()
@@ -265,8 +286,6 @@ void updateAndApply_validConfiguration()
 
 void updateAndApply_invalidConfiguration()
 {
-	TEST_IGNORE_MESSAGE("Bug #16: the running sensors read their addresses from freed memory");
-
 	powerOnWithMainConfiguration();
 	DynamicJsonDocument invalid = getBaseConfiguration();
 	invalid["Data"].remove("TemperatureSensors");
@@ -278,6 +297,32 @@ void updateAndApply_invalidConfiguration()
 	TEST_ASSERT_EQUAL(0, file["Data"]["TemperatureSensors"]["DS18B20"]["Items"].size());
 	device.run(10000);
 	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
+}
+
+void updateAndApply_invalidConfigurationWhileATemporaryOneIsActive()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument temporary = getChangedConfiguration(-6);
+	device.send(53, temporary);
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+
+	assertReply(device.send(52, invalid), 52, false);
+
+	assertControlUsesTarget(-6);
+}
+
+void updateAndApply_validConfigurationAfterAnInvalidOne()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+	assertReply(device.send(52, invalid), 52, false);
+	DynamicJsonDocument changed = getChangedConfiguration(-6);
+
+	assertReply(device.send(52, changed), 52, true);
+
+	TEST_ASSERT_EQUAL_FLOAT(-6, getTargetTemperature(21));
+	assertControlUsesTarget(-6);
 }
 
 // Requirement: Apply a temporary configuration
@@ -328,6 +373,18 @@ void returnToMainConfiguration_storedFileIsNotApplied()
 	assertControlUsesTarget(-4);
 }
 
+void returnToMainConfiguration_invalidConfigurationWasRejected()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+
+	assertReply(device.send(54), 54, true);
+
+	TEST_ASSERT_EQUAL(4, device.getStatus(1)["Data"]["TemperatureSensors"].size());
+	assertControlUsesTarget(-4);
+}
+
 // Requirement: Configuration type is reserved for the SD card file
 
 void configurationType_sentOverSerial()
@@ -355,16 +412,20 @@ int main()
 	RUN_TEST(readSdConfiguration_fileDiffersFromTheRunningConfiguration);
 	RUN_TEST(readMainConfiguration_normalOperation);
 	RUN_TEST(readMainConfiguration_temporaryConfigurationIsActive);
+	RUN_TEST(readMainConfiguration_invalidConfigurationWasRejected);
 	RUN_TEST(softReset_restart);
 	RUN_TEST(updateStoredConfiguration_fileIsWritten);
 	RUN_TEST(updateStoredConfiguration_isNotValidated);
 	RUN_TEST(updateStoredConfiguration_writeFails);
 	RUN_TEST(updateAndApply_validConfiguration);
 	RUN_TEST(updateAndApply_invalidConfiguration);
+	RUN_TEST(updateAndApply_invalidConfigurationWhileATemporaryOneIsActive);
+	RUN_TEST(updateAndApply_validConfigurationAfterAnInvalidOne);
 	RUN_TEST(temporaryConfiguration_isApplied);
 	RUN_TEST(temporaryConfiguration_isNotValidated);
 	RUN_TEST(returnToMainConfiguration_temporaryConfigurationIsActive);
 	RUN_TEST(returnToMainConfiguration_storedFileIsNotApplied);
+	RUN_TEST(returnToMainConfiguration_invalidConfigurationWasRejected);
 	RUN_TEST(configurationType_sentOverSerial);
 	return UNITY_END();
 }
