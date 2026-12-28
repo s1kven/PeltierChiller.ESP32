@@ -139,6 +139,186 @@ void powerButton_isHeldAndReleased()
 	TEST_ASSERT_UINT32_WITHIN(30, 300, measurePowerSignal());
 }
 
+// The device reads the button every 10 ms, so these tests change it in steps of 10 ms. A level of
+// 10 ms is seen once, like a real press of 8 ms.
+
+static const uint8_t BUTTON_MIN_PRESS_TIME = 20;
+
+struct ButtonLevel
+{
+	int level;
+	uint32_t duration;
+};
+
+struct ButtonCase
+{
+	const char* name;
+	std::vector<ButtonLevel> levels;
+	// From the first to the last contact
+	uint32_t pressTime;
+};
+
+static void powerOnWithPc(bool isPcOn)
+{
+	device.reset();
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["Timers"]["ButtonMinPressTime"] = BUTTON_MIN_PRESS_TIME;
+	device.powerOn(configuration);
+	device.setPcVoltage(isPcOn ? 12 : 0);
+	device.run(1000);
+}
+
+// Sets the levels one after another, releases the button and checks that nothing happens.
+static void assertButtonIsIgnored(const std::vector<ButtonLevel>& levels, bool isPcOn, const char* name)
+{
+	std::vector<ButtonLevel> allLevels = levels;
+	allLevels.push_back({ HIGH, 5000 });
+	for (const ButtonLevel& item : allLevels)
+	{
+		board.setLevel(POWER_BUTTON_PIN, item.level);
+		for (uint32_t time = 0; time < item.duration; time += 10)
+		{
+			device.run(10);
+			TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+			TEST_ASSERT_EQUAL_MESSAGE(isPcOn, device.isChillerOn(), name);
+		}
+	}
+}
+
+// Sets the levels one after another, releases the button and returns the length of every press that
+// is passed on to the PC.
+static std::vector<uint32_t> getPassedOnPresses(const std::vector<ButtonLevel>& levels)
+{
+	std::vector<uint32_t> presses;
+	bool wasOn = false;
+	std::vector<ButtonLevel> allLevels = levels;
+	allLevels.push_back({ HIGH, 5000 });
+	for (const ButtonLevel& item : allLevels)
+	{
+		board.setLevel(POWER_BUTTON_PIN, item.level);
+		for (uint32_t time = 0; time < item.duration; time += 10)
+		{
+			device.run(10);
+			bool isOn = device.isPowerSignalOn();
+			if (isOn && !wasOn)
+			{
+				presses.push_back(0);
+			}
+			if (isOn)
+			{
+				presses.back() += 10;
+			}
+			wasOn = isOn;
+		}
+	}
+	return presses;
+}
+
+static void assertOnePress(const std::vector<ButtonCase>& cases)
+{
+	for (bool isPcOn : { false, true })
+	{
+		for (const ButtonCase& item : cases)
+		{
+			powerOnWithPc(isPcOn);
+			std::vector<uint32_t> presses = getPassedOnPresses(item.levels);
+			TEST_ASSERT_EQUAL_MESSAGE(1, presses.size(), item.name);
+			TEST_ASSERT_UINT32_WITHIN_MESSAGE(30, item.pressTime, presses[0], item.name);
+		}
+	}
+}
+
+void powerButton_isPressedFor8Milliseconds()
+{
+	for (bool isPcOn : { false, true })
+	{
+		powerOnWithPc(isPcOn);
+		assertButtonIsIgnored({ { LOW, 8 } }, isPcOn, "8 ms");
+	}
+}
+
+void powerButton_isPressedForTheMinimumTime()
+{
+	for (bool isPcOn : { false, true })
+	{
+		powerOnWithPc(isPcOn);
+		assertButtonIsIgnored({ { LOW, BUTTON_MIN_PRESS_TIME } }, isPcOn, "ButtonMinPressTime");
+	}
+}
+
+void powerButton_isPressedLongerThanTheMinimumTime()
+{
+	assertOnePress({
+		{ "30 ms", { { LOW, BUTTON_MIN_PRESS_TIME + 10 } }, BUTTON_MIN_PRESS_TIME + 10 },
+		{ "300 ms", { { LOW, 300 } }, 300 },
+		{ "5 s", { { LOW, 5000 } }, 5000 }
+	});
+}
+
+void powerButton_contactBounceAtTheStart()
+{
+	assertOnePress({
+		{ "Once", { { LOW, 10 }, { HIGH, 10 }, { LOW, 280 } }, 300 },
+		{ "Twice", { { LOW, 10 }, { HIGH, 10 }, { LOW, 10 }, { HIGH, 10 }, { LOW, 960 } }, 1000 },
+		{ "Long gap", { { LOW, 10 }, { HIGH, 20 }, { LOW, 270 } }, 300 },
+		{ "Long contact", { { LOW, 20 }, { HIGH, 10 }, { LOW, 270 } }, 300 }
+	});
+}
+
+void powerButton_contactBounceAtTheEnd()
+{
+	assertOnePress({
+		{ "Once", { { LOW, 300 }, { HIGH, 10 }, { LOW, 10 } }, 320 },
+		{ "Twice", { { LOW, 1000 }, { HIGH, 10 }, { LOW, 10 }, { HIGH, 10 }, { LOW, 10 } }, 1040 },
+		{ "Long gap", { { LOW, 300 }, { HIGH, 20 }, { LOW, 10 } }, 330 },
+		{ "Long contact", { { LOW, 300 }, { HIGH, 20 }, { LOW, 20 } }, 340 }
+	});
+}
+
+void powerButton_isDisturbedWhileReleased()
+{
+	std::vector<ButtonLevel> oneSecond;
+	for (int i = 0; i < 50; i++)
+	{
+		oneSecond.push_back({ LOW, 10 });
+		oneSecond.push_back({ HIGH, 10 });
+	}
+	for (bool isPcOn : { false, true })
+	{
+		powerOnWithPc(isPcOn);
+		assertButtonIsIgnored(oneSecond, isPcOn, "50 Hz");
+		assertButtonIsIgnored({ { LOW, 10 }, { HIGH, 100 }, { LOW, 10 } }, isPcOn, "Twice within 100 ms");
+		assertButtonIsIgnored({ { LOW, 20 }, { HIGH, 10 }, { LOW, 20 } }, isPcOn, "20 ms twice");
+	}
+}
+
+void powerButton_isDisturbedWhileHeld()
+{
+	assertOnePress({
+		{ "Once", { { LOW, 150 }, { HIGH, 10 }, { LOW, 140 } }, 300 },
+		{ "Shortly after the start", { { LOW, 30 }, { HIGH, 10 }, { LOW, 260 } }, 300 },
+		{ "Shortly before the end", { { LOW, 280 }, { HIGH, 10 }, { LOW, 10 } }, 300 },
+		{ "In a long press", { { LOW, 1000 }, { HIGH, 10 }, { LOW, 2000 }, { HIGH, 10 }, { LOW, 1980 } }, 5000 }
+	});
+}
+
+// The sensors are read in the same task, so the button is sometimes not read for much longer than
+// 10 ms. The time between two readings is then not the time the button was held.
+void powerButton_isPressedShortlyWhileTheSensorsAreRead()
+{
+	for (bool isPcOn : { false, true })
+	{
+		for (uint32_t pressTime : { 8, 20 })
+		{
+			powerOnWithPc(isPcOn);
+			board.setLevel(POWER_BUTTON_PIN, LOW);
+			device.run(pressTime);
+			board.addTime(120);
+			assertButtonIsIgnored({}, isPcOn, pressTime == 8 ? "8 ms" : "20 ms");
+		}
+	}
+}
+
 // Requirement: Start the PC
 
 void startPc_immediately()
@@ -948,6 +1128,14 @@ int main()
 	RUN_TEST(followPcPowerState_pcTurnsOffWhileRunning);
 	RUN_TEST(followPcPowerState_pcTurnsOffWhileStopping);
 	RUN_TEST(powerButton_isHeldAndReleased);
+	RUN_TEST(powerButton_isPressedFor8Milliseconds);
+	RUN_TEST(powerButton_isPressedForTheMinimumTime);
+	RUN_TEST(powerButton_isPressedLongerThanTheMinimumTime);
+	RUN_TEST(powerButton_contactBounceAtTheStart);
+	RUN_TEST(powerButton_contactBounceAtTheEnd);
+	RUN_TEST(powerButton_isDisturbedWhileReleased);
+	RUN_TEST(powerButton_isDisturbedWhileHeld);
+	RUN_TEST(powerButton_isPressedShortlyWhileTheSensorsAreRead);
 	RUN_TEST(startPc_immediately);
 	RUN_TEST(startPc_voltageIsIgnoredUntilThePressIsFinished);
 	RUN_TEST(startPc_coolFirst);

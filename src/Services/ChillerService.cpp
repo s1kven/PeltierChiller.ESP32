@@ -79,16 +79,36 @@ void Services::ChillerService::handlePcVoltage()
 
 void Services::ChillerService::handlePowerButton()
 {
-	_powerButton->setState(!digitalRead(_powerButton->getSignalPin()));
-	if (_powerButton->getState() && !_powerButton->getFlag())
+	bool wasPressed = _powerButton->getState();
+	bool isPressed = !digitalRead(_powerButton->getSignalPin());
+	uint32_t time = millis();
+	_powerButton->setState(isPressed);
+
+	if (isPressed)
 	{
-		_powerButton->setFlag(true);
-		_powerButton->setLastPressTime(millis());
+		if (!wasPressed && !_powerButton->getFlag())
+		{
+			_powerButton->setLastPressTime(time);
+		}
+		// Anything shorter is contact bounce or interference. The time until the release is not used
+		// for this check, because reading the sensors can delay the next round by more than 100 ms.
+		if (time - _powerButton->getLastPressTime() >= _buttonMinPressTime)
+		{
+			_powerButton->setFlag(true);
+		}
 	}
-	else if (!_powerButton->getState() && _powerButton->getFlag() && millis() - _powerButton->getLastPressTime() > _buttonMinPressTime)
+	else if (_powerButton->getFlag())
 	{
-		_powerButton->setFlag(false);
-		_powerButton->setLastPressMillis(millis() - _powerButton->getLastPressTime());
+		if (wasPressed)
+		{
+			_powerButton->setLastTime(time);
+		}
+		else
+		{
+			// Released in two rounds in a row, so it is not a disturbance while the button is held.
+			_powerButton->setFlag(false);
+			_powerButton->setLastPressMillis(_powerButton->getLastTime() - _powerButton->getLastPressTime());
+		}
 	}
 }
 
