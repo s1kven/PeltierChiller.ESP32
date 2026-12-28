@@ -47,7 +47,8 @@ round, 100 times per second. This stays:
 
 - It is why the device calculates 10 ms after the press has been passed on. When the timer was
   updated in a trial, the maximum and the fan at 100 % stayed for up to 4.8 seconds while the PC was
-  already on. No existing test noticed that, so this change adds one.
+  already on. The tests of #34 notice this when the PC was turned on in another way. This change adds
+  a test for the normal start.
 - One write takes about 0.3 ms of a 10 ms round (estimated for 100 kHz). Register 0 of an MCP4561,
   the example in `README.md`, is volatile, so writing does not wear it out.
 - A write that was lost is repeated.

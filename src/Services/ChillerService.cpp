@@ -126,7 +126,8 @@ void Services::ChillerService::manageChillerLoad()
 	{
 		if (_state == Models::Enums::ChillerState::enabling)
 		{
-			setPotentiometerValue(_potentiometerAddress, _maxPotentiometerValue);
+			// _chillerLoadTimer stays as it is, so the first calculation after this state is not delayed.
+			setChillerLoad(_maxPotentiometerValue);
 		}
 		else if (areSensorsMeasured())
 		{

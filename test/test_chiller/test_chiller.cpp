@@ -1767,6 +1767,91 @@ void chillerLoad_measurementIsMissing()
 	TEST_ASSERT_FALSE(isFanAtFullSpeedDuring(10000));
 }
 
+// The device cools before the PC start with a target of 21 °C. Without a high chiller load, the fan
+// has 35 % from its load curve. At the target temperature the potentiometer value is 45.
+static void pressToCoolFirst(float coldTemperature, uint32_t pressTime, uint8_t loadLimit)
+{
+	device.reset();
+	board.setDs18b20(COLD_SENSOR, coldTemperature);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	setPidFactors(configuration, -50, 0, 0);
+	configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = loadLimit;
+	device.powerOn(configuration);
+	device.run(pressTime);
+	device.pressPowerButton(200);
+}
+
+static const uint32_t UPDATE_PWM_DELAY = 1000;
+
+// Presses before and after the first calculation, which takes place after 5 seconds
+static const uint32_t PRESS_TIMES[] = { 0, 1000, 3000, 4900, 6000, 21000, 24000 };
+
+void chillerLoad_coolingBeforeThePcStart()
+{
+	// The calculated load is 100 % for 25 °C, and 42 % for 21.2 °C.
+	for (float coldTemperature : { 25.0f, 21.2f })
+	{
+		for (uint32_t pressTime : PRESS_TIMES)
+		{
+			// The load has to be above 99 %, so it is 100 %.
+			for (uint8_t loadLimit : { 60, 99 })
+			{
+				char name[80];
+				snprintf(name, sizeof(name), "%.1f °C, pressed after %d ms, limit %d %%", coldTemperature, (int)pressTime, loadLimit);
+				pressToCoolFirst(coldTemperature, pressTime, loadLimit);
+				device.run(COMPUTE_PID_DELAY + UPDATE_PWM_DELAY);
+
+				for (uint32_t time = 0; time < 20000; time += 10)
+				{
+					device.run(10);
+					TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+					TEST_ASSERT_EQUAL_MESSAGE(130, device.getPotentiometerValue(), name);
+					TEST_ASSERT_EQUAL_MESSAGE(255, board.getPwm(FAN_PWM_PIN), name);
+				}
+			}
+		}
+	}
+}
+
+void chillerLoad_pressHasBeenPassedOnAfterCooling()
+{
+	for (uint32_t pressTime : PRESS_TIMES)
+	{
+		char name[40];
+		snprintf(name, sizeof(name), "Pressed after %d ms", (int)pressTime);
+		pressToCoolFirst(25, pressTime, 60);
+		device.run(10000);
+		TEST_ASSERT_EQUAL_MESSAGE(130, device.getPotentiometerValue(), name);
+
+		board.setDs18b20(COLD_SENSOR, 21);
+		uint32_t time = 0;
+		while (!device.isPowerSignalOn())
+		{
+			TEST_ASSERT_LESS_THAN_MESSAGE(10000, time, name);
+			device.run(10);
+			time += 10;
+		}
+		device.setPcVoltage(12);
+		while (device.isPowerSignalOn())
+		{
+			TEST_ASSERT_LESS_THAN_MESSAGE(20000, time, name);
+			device.run(10);
+			time += 10;
+		}
+
+		device.run(20);
+		TEST_ASSERT_EQUAL_MESSAGE(45, device.getPotentiometerValue(), name);
+		device.run(UPDATE_PWM_DELAY);
+		for (time = 0; time < 20000; time += 10)
+		{
+			device.run(10);
+			TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), name);
+			TEST_ASSERT_EQUAL_MESSAGE(45, device.getPotentiometerValue(), name);
+			TEST_ASSERT_INT_WITHIN_MESSAGE(1, 35 * 255 / 100, board.getPwm(FAN_PWM_PIN), name);
+		}
+	}
+}
+
 int main()
 {
 	UNITY_BEGIN();
@@ -1851,5 +1936,7 @@ int main()
 	RUN_TEST(chillerLoad_withoutFraction);
 	RUN_TEST(chillerLoad_configurationIsAppliedAtTheTarget);
 	RUN_TEST(chillerLoad_measurementIsMissing);
+	RUN_TEST(chillerLoad_coolingBeforeThePcStart);
+	RUN_TEST(chillerLoad_pressHasBeenPassedOnAfterCooling);
 	return UNITY_END();
 }
