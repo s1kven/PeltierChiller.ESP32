@@ -234,6 +234,8 @@ void readCommunicationDataTask(void* argument)
 {
 	while (true)
 	{
+		// Lets setup() and loop() run, which have a lower priority. In ticks, so that it is never 0
+		vTaskDelay(1);
 		xSemaphoreTake(Mutexes._setupBlockerMutex, portMAX_DELAY);
 		xSemaphoreTake(Mutexes._communicationMutex, portMAX_DELAY);
 		xSemaphoreTake(Mutexes._chillerMutex, portMAX_DELAY);
