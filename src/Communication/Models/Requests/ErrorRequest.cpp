@@ -1,7 +1,7 @@
 #include "ErrorRequest.h"
 #include "../../Enums/ResponseType.cpp"
 
-Communication::Models::Requests::ErrorRequest::ErrorRequest(Communication::Enums::RequestType requestType, const char* payload, const char* errorMessage)
+Communication::Models::Requests::ErrorRequest::ErrorRequest(Communication::Enums::RequestType requestType, const String& payload, const String& errorMessage)
 	: Communication::Models::Requests::BaseRequest(requestType)
 {
 	_payload = payload;
@@ -30,5 +30,5 @@ bool Communication::Models::Requests::ErrorRequest::isIndependentToConfig()
 
 String Communication::Models::Requests::ErrorRequest::getMessage()
 {
-	return String(_errorMessage) + String(_payload);
+	return _errorMessage + _payload;
 }
