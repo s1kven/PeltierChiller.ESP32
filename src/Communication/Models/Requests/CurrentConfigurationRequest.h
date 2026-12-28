@@ -32,6 +32,7 @@ namespace Communication
 				public Communication::Models::Requests::BaseRequest
 			{
 			private:
+				const char* _noConfigurationMessage = "No main configuration has been loaded from SD.";
 
 			protected:
 				void init() override;

@@ -33,18 +33,25 @@ Communication::Models::Responses::Response* Services::ConfigurationService::read
 		delete configurationRequest;
 
 		Communication::Models::Responses::Response* response = validateConfiguration(newConfiguration, content);
-		if (!response->getSuccess() && _isMainConfigInit)
+		if (!response->getSuccess())
 		{
-			// Keep the main configuration in use. At startup there is none yet, and the rejected
-			// one is stored, because currentConfiguration cannot handle a missing one (bug #17).
+			// Keep the main configuration in use.
 			newConfiguration->clear();
 			delete newConfiguration;
+			if (!_isMainConfigInit)
+			{
+				// A temporary configuration must not start the device while the file is rejected.
+				_isInit = false;
+			}
 			return response;
 		}
 		clearConfiguration(_currentConfiguration);
 		_currentConfiguration = newConfiguration;
 		return response;
 	}
+	// The file is a request of another type
+	request->clear();
+	delete request;
 	return new Communication::Models::Responses::Response(Communication::Enums::ResponseType::errorConfiguration, "");
 }
 
@@ -69,6 +76,9 @@ Communication::Models::Configurations::Configuration *Services::ConfigurationSer
 		delete configurationRequest;
 		return sdConfiguration;
 	}
+	// The file is a request of another type
+	request->clear();
+	delete request;
 	return nullptr;
 }
 

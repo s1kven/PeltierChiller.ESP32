@@ -30,6 +30,7 @@ namespace Communication
 				public Communication::Models::Requests::BaseRequest
 			{
 			private:
+				const char* _noConfigurationMessage = "Failed to read configuration from SD. The file is missing, is not valid JSON or has a wrong RequestType.";
 
 			protected:
 				void init() override;

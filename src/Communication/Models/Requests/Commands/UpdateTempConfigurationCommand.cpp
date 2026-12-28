@@ -16,6 +16,7 @@ void Communication::Models::Requests::Commands::UpdateTempConfigurationCommand::
 void Communication::Models::Requests::Commands::UpdateTempConfigurationCommand::invoke()
 {
 	_configurationService->changeConfiguration(_configuration);
+	_configuration = nullptr; // It belongs to the service now
 	Communication::Models::Responses::Response* updateTempConfigResponse = new Communication::Models::Responses::Response(
 		Communication::Enums::ResponseType::updateTempConfiguration, true, nullptr, "");
 
@@ -24,7 +25,11 @@ void Communication::Models::Requests::Commands::UpdateTempConfigurationCommand::
 
 void Communication::Models::Requests::Commands::UpdateTempConfigurationCommand::clear()
 {
-
+	if (_configuration != nullptr)
+	{
+		_configuration->clear();
+		delete _configuration;
+	}
 }
 
 bool Communication::Models::Requests::Commands::UpdateTempConfigurationCommand::isIndependentToConfig()
