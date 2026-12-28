@@ -12,18 +12,15 @@
 #include "../BaseRequest.h"
 #include "../../../Models/Configurations/Configuration.h"
 #include "../../../Services/CommunicationService.h"
-#include "Services/FileService.h"
 
 namespace Services {
 	class JsonService;
 	class ConfigurationService;
-	class FileService;
 }
 
 extern Services::ConfigurationService* _configurationService;
 extern Services::JsonService* _jsonService;
 extern Communication::Services::CommunicationService* _communicationService;
-extern Services::FileService* _fileService;
 
 namespace Communication
 {

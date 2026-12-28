@@ -6,5 +6,6 @@
 #define _FakeSdFat_
 
 class SdFat {};
+class FsFile {};
 
 #endif

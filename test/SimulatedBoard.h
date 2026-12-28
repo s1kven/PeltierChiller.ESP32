@@ -74,11 +74,18 @@ public:
 	uint32_t analogReads = 0;
 	bool isRestarted = false;
 
-	// Serial port and SD card
+	// Serial port
 	std::string serialInput;
 	std::string serialOutput;
+
+	// SD card. Saving a file takes several steps, and the card can fail at any of them.
 	std::map<std::string, std::string> files;
 	bool isCardFull = false;
+	bool isCardUnreadable = false;       // It stops answering in the middle of a file.
+	int cardStepsBeforeFailure = -1;     // -1 means that no step fails.
+	bool isCardFailurePermanent = false; // If false, only one step fails.
+	uint32_t cardSteps = 0;
+	bool changeFile(const std::string& path, const std::string& content);
 
 	// For the replaced libraries
 	bool isDs18b20Waiting = true;

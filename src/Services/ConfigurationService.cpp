@@ -6,14 +6,45 @@ Services::ConfigurationService::ConfigurationService()
 	_currentTempConfiguration = nullptr;
 }
 
-const char* Services::ConfigurationService::getConfigPath()
+bool Services::ConfigurationService::saveConfiguration(const String& content)
 {
-	return _configPath;
+	String previous;
+	bool isPreviousKept;
+	if (_fileService->readFile(_configPath, previous))
+	{
+		isPreviousKept = previous.length() == 0 || _fileService->writeFile(_backupPath, previous);
+	}
+	else
+	{
+		// The last save is unfinished, so the backup already has the previous configuration. After a read
+		// error the backup is empty, and nothing is changed.
+		isPreviousKept = _fileService->readFile(_backupPath, previous) && previous.length() > 0;
+	}
+	if (!isPreviousKept || !_fileService->writeFile(_configPath, content + "\r\n"))
+	{
+		return false;
+	}
+	_fileService->clearFile(_backupPath);
+	return true;
+}
+
+String Services::ConfigurationService::readStoredConfiguration()
+{
+	String content;
+	if (!_fileService->readFile(_configPath, content))
+	{
+		String backup;
+		if (_fileService->readFile(_backupPath, backup) && backup.length() > 0)
+		{
+			return backup;
+		}
+	}
+	return content;
 }
 
 Communication::Models::Responses::Response* Services::ConfigurationService::readConfigurationFromSd()
 {
-	String content = _fileService->readFile(_configPath);
+	String content = readStoredConfiguration();
 
 	Communication::Models::Requests::BaseRequest* request = _jsonService->deserializeRequest(content);
 	Communication::Models::Requests::ErrorRequest* errorRequest = dynamic_cast<Communication::Models::Requests::ErrorRequest*>(request);
@@ -57,7 +88,7 @@ Communication::Models::Responses::Response* Services::ConfigurationService::read
 
 Communication::Models::Configurations::Configuration *Services::ConfigurationService::getSdConfiguration()
 {
-    String content = _fileService->readFile(_configPath);
+    String content = readStoredConfiguration();
 
 	Communication::Models::Requests::BaseRequest* request = _jsonService->deserializeRequest(content);
 	Communication::Models::Requests::ErrorRequest* errorRequest = dynamic_cast<Communication::Models::Requests::ErrorRequest*>(request);

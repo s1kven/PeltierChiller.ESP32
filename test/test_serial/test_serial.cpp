@@ -443,6 +443,52 @@ void updateAndApply_validConfigurationAfterAnInvalidOne()
 	assertControlUsesTarget(-6);
 }
 
+// Requirements: Update the stored configuration, and Update and apply it. The write fails.
+
+static void assertFailedSaveKeepsThePreviousConfiguration(uint8_t command)
+{
+	// A save has fewer steps. If a step after the last one fails, the save is successful.
+	int failedSaves = 0;
+	for (int steps = 0; steps < 8; steps++)
+	{
+		device.reset();
+		powerOnWithMainConfiguration();
+		board.cardStepsBeforeFailure = steps;
+		DynamicJsonDocument changed = getChangedConfiguration(-8);
+
+		DynamicJsonDocument reply = device.send(command, changed);
+
+		TEST_ASSERT_EQUAL(command, reply["ResponseType"].as<int>());
+		if (reply["Success"])
+		{
+			TEST_ASSERT_EQUAL_FLOAT(-8, getTargetTemperature(20));
+			continue;
+		}
+		failedSaves++;
+		std::string message = reply["ErrorMessage"].as<const char*>();
+		std::string start = "Failed write configuration to SD.";
+		TEST_ASSERT_EQUAL_STRING(start.c_str(), message.substr(0, start.length()).c_str());
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(20));
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+		assertControlUsesTarget(-4);
+
+		device.powerOnWithoutConfiguration();
+		assertReply(device.readConfigurationFromCard(), 100, true);
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+	}
+	TEST_ASSERT_GREATER_THAN(0, failedSaves);
+}
+
+void updateStoredConfiguration_failedWriteKeepsThePreviousOne()
+{
+	assertFailedSaveKeepsThePreviousConfiguration(51);
+}
+
+void updateAndApply_failedWriteKeepsThePreviousOne()
+{
+	assertFailedSaveKeepsThePreviousConfiguration(52);
+}
+
 // Requirement: Apply a temporary configuration
 
 void temporaryConfiguration_isApplied()
@@ -562,6 +608,8 @@ int main()
 	RUN_TEST(updateAndApply_invalidConfiguration);
 	RUN_TEST(updateAndApply_invalidConfigurationWhileATemporaryOneIsActive);
 	RUN_TEST(updateAndApply_validConfigurationAfterAnInvalidOne);
+	RUN_TEST(updateStoredConfiguration_failedWriteKeepsThePreviousOne);
+	RUN_TEST(updateAndApply_failedWriteKeepsThePreviousOne);
 	RUN_TEST(temporaryConfiguration_isApplied);
 	RUN_TEST(temporaryConfiguration_isNotValidated);
 	RUN_TEST(temporaryConfiguration_doesNotStartTheDeviceWhileTheFileIsRejected);

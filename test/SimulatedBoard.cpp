@@ -116,6 +116,26 @@ void SimulatedBoard::setInterruptHandler(uint8_t pin, void (*handler)(void*), vo
 	_interruptHandlers[pin] = interruptHandler;
 }
 
+// One step of a save: the file has either the old or the new content. Returns false if the card fails.
+bool SimulatedBoard::changeFile(const std::string& path, const std::string& content)
+{
+	if (cardStepsBeforeFailure == 0)
+	{
+		if (!isCardFailurePermanent)
+		{
+			cardStepsBeforeFailure = -1;
+		}
+		return false;
+	}
+	if (cardStepsBeforeFailure > 0)
+	{
+		cardStepsBeforeFailure--;
+	}
+	cardSteps++;
+	files[path] = content;
+	return true;
+}
+
 SimulatedBoard::Ds18b20& SimulatedBoard::findDs18b20(const uint8_t* address)
 {
 	Ds18b20Address key;

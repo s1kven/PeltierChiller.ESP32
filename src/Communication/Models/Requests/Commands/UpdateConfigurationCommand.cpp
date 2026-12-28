@@ -16,16 +16,14 @@ void Communication::Models::Requests::Commands::UpdateConfigurationCommand::init
 
 void Communication::Models::Requests::Commands::UpdateConfigurationCommand::invoke()
 {
-	const char* configPath = _configurationService->getConfigPath();
-
 	String configurationJson = _jsonService->serializeRequest(_configuration, Communication::Enums::RequestType::configuration);
 
-	uint32_t bytesWrite = _fileService->writeFile(configPath, configurationJson);
+	bool isSaved = _configurationService->saveConfiguration(configurationJson);
 
 	Communication::Models::Responses::Response* updateConfigResponse;
 	Communication::Enums::ResponseType responseType = 
 		static_cast<Communication::Enums::ResponseType>(Communication::Models::Requests::BaseRequest::getCommandType());
-	if (configurationJson.length() + 2 == bytesWrite) // Success config updated (2 is perhaps /n)
+	if (isSaved)
 	{
 		if (Communication::Models::Requests::BaseRequest::getCommandType() == Communication::Enums::RequestType::updateAndApplyConfiguration)
 		{

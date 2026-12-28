@@ -43,6 +43,9 @@ namespace Services
 	private:
 	
 		const char* _configPath = "/Configuration.json";
+		// The previous configuration during a save. The name needs only one directory entry on the card,
+		// so a power loss cannot leave a part of it.
+		const char* _backupPath = "/CONFIG.BAK";
 
 		bool _isChangeConfiguration = false;
 		bool _isInit = false;
@@ -56,6 +59,7 @@ namespace Services
 		Communication::Models::Configurations::Configuration* _currentConfiguration;
 		Communication::Models::Configurations::Configuration* _currentTempConfiguration;
 
+		String readStoredConfiguration();
 		Communication::Models::Responses::Response* validateConfiguration(Communication::Models::Configurations::Configuration* configuration, String content);
 		bool isSensorsAvailable(Communication::Models::Configurations::Configuration* configuration, Models::Enums::TemperatureSensorTarget target);
 		bool anyBmeTargetToRoom(Communication::Models::Configurations::TemperatureSensors::Bme280ListConfiguration* bme280ListConfiguration);
@@ -66,7 +70,8 @@ namespace Services
 
 		ConfigurationService();
 
-		const char* getConfigPath();
+		// If it returns false, the card still has the previous configuration.
+		bool saveConfiguration(const String& content);
 
 		Communication::Models::Responses::Response* readConfigurationFromSd();
 

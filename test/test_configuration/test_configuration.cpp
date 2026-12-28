@@ -6,6 +6,9 @@
 #include <unity.h>
 #include "Device.h"
 #include "JsonComparison.h"
+#include "Services/ConfigurationService.h"
+
+extern Services::ConfigurationService* _configurationService;
 
 void setUp()
 {
@@ -204,6 +207,279 @@ void validation_onlyNeededSensorsAreChecked()
 	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
 }
 
+// Requirement: Saving keeps the previous configuration
+
+static const char* BACKUP_FILE = "/CONFIG.BAK";
+static const float PREVIOUS = -4;
+static const float NEW = -8;
+static const float NEXT = -6;
+
+// More than a save needs
+static const int CARD_STEPS = 8;
+
+// The target temperature shows which configuration is used.
+static DynamicJsonDocument getConfiguration(float targetTemperature)
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["TargetTemperature"] = targetTemperature;
+	return configuration;
+}
+
+static void powerOnWithPreviousConfiguration()
+{
+	board = SimulatedBoard();
+	DynamicJsonDocument configuration = getConfiguration(PREVIOUS);
+	device.powerOn(configuration);
+}
+
+static bool save(float targetTemperature)
+{
+	DynamicJsonDocument configuration = getConfiguration(targetTemperature);
+	return device.send(51, configuration)["Success"];
+}
+
+static void repairCard()
+{
+	board.isCardFull = false;
+	board.isCardUnreadable = false;
+	board.cardStepsBeforeFailure = -1;
+}
+
+// Starts the device with the files on the card and returns the target temperature it uses.
+static float restart()
+{
+	repairCard();
+	device.powerOnWithoutConfiguration();
+	uint32_t cardSteps = board.cardSteps;
+	DynamicJsonDocument report = device.readConfigurationFromCard();
+	TEST_ASSERT_TRUE_MESSAGE(report["Success"], "The device does not start");
+	TEST_ASSERT_EQUAL_MESSAGE(cardSteps, board.cardSteps, "The start has changed the card");
+	_configurationService->initConfiguration();
+	return device.send(21)["Data"]["TargetTemperature"];
+}
+
+static void saveWithPowerLoss(float targetTemperature, int stepsBeforePowerLoss)
+{
+	board.cardStepsBeforeFailure = stepsBeforePowerLoss;
+	board.isCardFailurePermanent = true;
+	save(targetTemperature);
+}
+
+static float getStoredTargetTemperature()
+{
+	DynamicJsonDocument reply = device.send(20);
+	TEST_ASSERT_TRUE_MESSAGE(reply["Success"], "Request 20 does not return a configuration");
+	return reply["Data"]["TargetTemperature"];
+}
+
+void savingKeepsThePreviousConfiguration_successfulSave()
+{
+	powerOnWithPreviousConfiguration();
+	for (float targetTemperature : { NEW, NEXT })
+	{
+		TEST_ASSERT_TRUE(save(targetTemperature));
+
+		TEST_ASSERT_EQUAL_FLOAT(targetTemperature, readFile()["Data"]["TargetTemperature"]);
+		TEST_ASSERT_LESS_OR_EQUAL(1, board.files[BACKUP_FILE].length());
+		TEST_ASSERT_EQUAL_FLOAT(targetTemperature, getStoredTargetTemperature());
+		TEST_ASSERT_EQUAL_FLOAT(targetTemperature, restart());
+	}
+}
+
+void savingKeepsThePreviousConfiguration_saveFails()
+{
+	for (bool isPermanent : { false, true })
+	{
+		int failedSaves = 0;
+		for (int steps = 0; steps < CARD_STEPS; steps++)
+		{
+			powerOnWithPreviousConfiguration();
+			board.cardStepsBeforeFailure = steps;
+			board.isCardFailurePermanent = isPermanent;
+
+			bool isSaved = save(NEW);
+
+			failedSaves += isSaved ? 0 : 1;
+			float expected = isSaved ? NEW : PREVIOUS;
+			TEST_ASSERT_EQUAL_FLOAT(expected, getStoredTargetTemperature());
+			TEST_ASSERT_EQUAL_FLOAT(PREVIOUS, device.send(21)["Data"]["TargetTemperature"]);
+			TEST_ASSERT_EQUAL_FLOAT(expected, restart());
+		}
+		TEST_ASSERT_GREATER_THAN(0, failedSaves);
+	}
+}
+
+void savingKeepsThePreviousConfiguration_cardIsFull()
+{
+	powerOnWithPreviousConfiguration();
+	board.isCardFull = true;
+
+	TEST_ASSERT_FALSE(save(NEW));
+
+	TEST_ASSERT_EQUAL_FLOAT(PREVIOUS, getStoredTargetTemperature());
+	TEST_ASSERT_EQUAL_FLOAT(PREVIOUS, restart());
+}
+
+void savingKeepsThePreviousConfiguration_cardCannotBeRead()
+{
+	powerOnWithPreviousConfiguration();
+	board.isCardUnreadable = true;
+
+	TEST_ASSERT_FALSE(save(NEW));
+
+	TEST_ASSERT_EQUAL_FLOAT(PREVIOUS, restart());
+}
+
+void savingKeepsThePreviousConfiguration_powerIsLost()
+{
+	bool isPreviousUsed = false;
+	bool isNewUsed = false;
+	for (int steps = 0; steps < CARD_STEPS; steps++)
+	{
+		powerOnWithPreviousConfiguration();
+		saveWithPowerLoss(NEW, steps);
+
+		float used = restart();
+
+		TEST_ASSERT_TRUE(used == PREVIOUS || used == NEW);
+		TEST_ASSERT_FALSE_MESSAGE(isNewUsed && used == PREVIOUS, "More steps, but an older configuration");
+		isPreviousUsed |= used == PREVIOUS;
+		isNewUsed |= used == NEW;
+		TEST_ASSERT_EQUAL_FLOAT(used, getStoredTargetTemperature());
+	}
+	TEST_ASSERT_TRUE(isPreviousUsed);
+	TEST_ASSERT_TRUE(isNewUsed);
+}
+
+void savingKeepsThePreviousConfiguration_nextSave()
+{
+	for (int steps = 0; steps < CARD_STEPS; steps++)
+	{
+		// With and without a restart after the failed save
+		for (bool isRestarted : { false, true })
+		{
+			powerOnWithPreviousConfiguration();
+			saveWithPowerLoss(NEW, steps);
+			repairCard();
+			if (isRestarted)
+			{
+				restart();
+			}
+
+			TEST_ASSERT_TRUE(save(NEXT));
+
+			TEST_ASSERT_EQUAL_FLOAT(NEXT, readFile()["Data"]["TargetTemperature"]);
+			TEST_ASSERT_EQUAL_FLOAT(NEXT, restart());
+		}
+	}
+}
+
+void savingKeepsThePreviousConfiguration_powerIsLostAgain()
+{
+	for (int steps = 0; steps < CARD_STEPS; steps++)
+	{
+		for (int nextSteps = 0; nextSteps < CARD_STEPS; nextSteps++)
+		{
+			powerOnWithPreviousConfiguration();
+			saveWithPowerLoss(NEW, steps);
+			float used = restart();
+			saveWithPowerLoss(NEXT, nextSteps);
+
+			float usedNext = restart();
+
+			TEST_ASSERT_TRUE(usedNext == used || usedNext == NEXT);
+		}
+	}
+}
+
+// Requirement: Reading after an unfinished save
+
+// The number of steps after which the device needs the backup, or a number after which the backup
+// and the new configuration are both complete
+static int findSteps(bool isFileComplete)
+{
+	for (int steps = 0; steps < CARD_STEPS; steps++)
+	{
+		powerOnWithPreviousConfiguration();
+		saveWithPowerLoss(NEW, steps);
+		bool isBackupComplete = board.files[BACKUP_FILE].length() > 1;
+		float stored = readFile()["Data"]["TargetTemperature"];
+		if (isBackupComplete && stored == (isFileComplete ? NEW : 0))
+		{
+			return steps;
+		}
+	}
+	TEST_FAIL_MESSAGE("A save never reaches this state");
+	return 0;
+}
+
+void readingAfterAnUnfinishedSave_deviceStarts()
+{
+	findSteps(false);
+
+	TEST_ASSERT_EQUAL_FLOAT(PREVIOUS, restart());
+
+	TEST_ASSERT_TRUE(device.send(54)["Success"].as<bool>());
+	TEST_ASSERT_TRUE(save(NEXT));
+}
+
+static void assertBackupIsNotUsed()
+{
+	DynamicJsonDocument reply = device.send(20);
+	TEST_ASSERT_FALSE(reply["Success"].as<bool>());
+	TEST_ASSERT_TRUE(reply["Data"].isNull());
+}
+
+void readingAfterAnUnfinishedSave_fileWasBrokenByHand()
+{
+	DynamicJsonDocument wrongType = getConfiguration(NEW);
+	wrongType["RequestType"] = 53;
+	for (bool isFileComplete : { false, true })
+	{
+		findSteps(isFileComplete);
+		repairCard();
+		device.powerOnWithoutConfiguration();
+		for (const char* text : { "text", "{}", "{\"RequestType\":1,\"Data\":{" })
+		{
+			board.files["/Configuration.json"] = text;
+			assertBackupIsNotUsed();
+		}
+
+		writeFile(wrongType);
+		assertBackupIsNotUsed();
+		TEST_ASSERT_FALSE(device.readConfigurationFromCard()["Success"].as<bool>());
+	}
+}
+
+void readingAfterAnUnfinishedSave_fileWasReplacedByHand()
+{
+	findSteps(false);
+	DynamicJsonDocument configuration = getConfiguration(NEXT);
+	writeFile(configuration);
+	TEST_ASSERT_EQUAL_FLOAT(NEXT, restart());
+}
+
+void readingAfterAnUnfinishedSave_fileWasDeletedByHand()
+{
+	findSteps(true);
+	repairCard();
+	device.powerOnWithoutConfiguration();
+	board.files.erase("/Configuration.json");
+	assertBackupIsNotUsed();
+}
+
+void readingAfterAnUnfinishedSave_cardStopsAnswering()
+{
+	powerOnWithPreviousConfiguration();
+	TEST_ASSERT_TRUE(save(NEW));
+
+	board.isCardUnreadable = true;
+	assertBackupIsNotUsed();
+
+	board.isCardUnreadable = false;
+	TEST_ASSERT_EQUAL_FLOAT(NEW, getStoredTargetTemperature());
+}
+
 // Requirement: Start with a temporary configuration
 
 void startWithTemporaryConfiguration_replacesMissingFile()
@@ -275,6 +551,18 @@ int main()
 	RUN_TEST(validation_roomDifferenceWithoutRoomSensor);
 	RUN_TEST(validation_dewPointWithoutRoomBme280);
 	RUN_TEST(validation_onlyNeededSensorsAreChecked);
+	RUN_TEST(savingKeepsThePreviousConfiguration_successfulSave);
+	RUN_TEST(savingKeepsThePreviousConfiguration_saveFails);
+	RUN_TEST(savingKeepsThePreviousConfiguration_cardIsFull);
+	RUN_TEST(savingKeepsThePreviousConfiguration_cardCannotBeRead);
+	RUN_TEST(savingKeepsThePreviousConfiguration_powerIsLost);
+	RUN_TEST(savingKeepsThePreviousConfiguration_nextSave);
+	RUN_TEST(savingKeepsThePreviousConfiguration_powerIsLostAgain);
+	RUN_TEST(readingAfterAnUnfinishedSave_deviceStarts);
+	RUN_TEST(readingAfterAnUnfinishedSave_fileWasBrokenByHand);
+	RUN_TEST(readingAfterAnUnfinishedSave_fileWasReplacedByHand);
+	RUN_TEST(readingAfterAnUnfinishedSave_fileWasDeletedByHand);
+	RUN_TEST(readingAfterAnUnfinishedSave_cardStopsAnswering);
 	RUN_TEST(startWithTemporaryConfiguration_replacesMissingFile);
 	RUN_TEST(applyingConfiguration_pcIsRunning);
 	RUN_TEST(applyingConfiguration_pcStartIsPending);
