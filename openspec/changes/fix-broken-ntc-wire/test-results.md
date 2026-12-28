@@ -5,7 +5,7 @@
 The tests were run with the old `NTC`, and 9 failed: 6 new ones, and 3 of `test_pwm` that now also
 use an NTC. With a broken wire of the NTC in the cold circuit the PC started at once, with one in the
 hot circuit the fan stopped, and with one in the room the potentiometer went to its maximum of 130.
-The other 4 new tests describe behaviour that was already right: the lowest and highest temperature,
+The other 5 new tests describe behaviour that was already right: the lowest and highest temperature,
 and a wire that is connected again.
 
 ## After the fix
