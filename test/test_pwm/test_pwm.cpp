@@ -249,6 +249,49 @@ void speedMeasurement_fanHasStopped()
 	TEST_ASSERT_EQUAL(0, device.getStatus(2)["Data"]["Pwms"][0]["RPM"].as<int>());
 }
 
+void speedMeasurement_firstReportAfterStartup()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	device.powerOn(configuration);
+
+	board.sendFallingEdges(FAN_TACHO_PIN, 40);
+	device.run(2000);
+
+	TEST_ASSERT_EQUAL(600, device.getStatus(2)["Data"]["Pwms"][0]["RPM"].as<int>());
+}
+
+void speedMeasurement_firstReportAfterNewConfiguration()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	device.powerOn(configuration);
+	device.run(1000);
+	device.getStatus(2);
+
+	// These edges belong to the previous configuration.
+	board.sendFallingEdges(FAN_TACHO_PIN, 25);
+	device.run(1000);
+	TEST_ASSERT_TRUE(device.send(53, configuration)["Success"]);
+
+	board.sendFallingEdges(FAN_TACHO_PIN, 40);
+	device.run(2000);
+
+	TEST_ASSERT_EQUAL(600, device.getStatus(2)["Data"]["Pwms"][0]["RPM"].as<int>());
+}
+
+void speedMeasurement_reportImmediatelyAfterConfiguration()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	device.powerOn(configuration);
+
+	board.sendFallingEdges(FAN_TACHO_PIN, 10);
+	TEST_ASSERT_EQUAL(0, device.getStatus(2)["Data"]["Pwms"][0]["RPM"].as<int>());
+
+	// The first edges are not lost.
+	board.sendFallingEdges(FAN_TACHO_PIN, 30);
+	device.run(2000);
+	TEST_ASSERT_EQUAL(600, device.getStatus(2)["Data"]["Pwms"][0]["RPM"].as<int>());
+}
+
 int main()
 {
 	UNITY_BEGIN();
@@ -268,5 +311,8 @@ int main()
 	RUN_TEST(fullSpeedAtHighChillerLoad_turnedOff);
 	RUN_TEST(speedMeasurement_fanIsRunning);
 	RUN_TEST(speedMeasurement_fanHasStopped);
+	RUN_TEST(speedMeasurement_firstReportAfterStartup);
+	RUN_TEST(speedMeasurement_firstReportAfterNewConfiguration);
+	RUN_TEST(speedMeasurement_reportImmediatelyAfterConfiguration);
 	return UNITY_END();
 }
