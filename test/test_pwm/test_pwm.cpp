@@ -183,6 +183,306 @@ void fullSpeed_noRoomSensor()
 	assertAllAtFullSpeedWithoutTarget(1);
 }
 
+// The same requirement, when a configured sensor is not connected
+// The hot circuit is 6 °C warmer than the room, so the load is 50 %. The DS18B20 of the simulated
+// board shows a change at the second reading, after up to 4 seconds.
+
+static const uint8_t UPDATE_TEMP_CONFIGURATION = 53;
+static const uint8_t ROOM = 1;
+static const uint8_t HOT_CIRCUIT = 4;
+static const uint8_t HOT_BME280_ADDRESS = 119;
+static const Ds18b20Address NEW_HOT_SENSOR = {{ 40, 5, 5, 5, 5, 5, 5, 107 }};
+static const uint32_t READING_TIME = 4000;
+static const uint32_t UPDATE_PWM_DELAY = 1000;
+static const uint32_t WAITING_TIME = 10000;
+
+struct SensorCase
+{
+	const char* name;
+	bool isBme280;
+	uint8_t target;
+};
+
+static const SensorCase SENSOR_CASES[] = {
+	{ "Hot circuit DS18B20", false, HOT_CIRCUIT },
+	{ "Hot circuit BME280", true, HOT_CIRCUIT },
+	{ "Room DS18B20", false, ROOM },
+	{ "Room BME280", true, ROOM }
+};
+
+static void connectSensors()
+{
+	device.setRoomTemperature(25);
+	board.setDs18b20(HOT_SENSOR, 31);
+	board.setBme280(HOT_BME280_ADDRESS, 31, 50, 101325);
+}
+
+static void disconnect(const SensorCase& item)
+{
+	if (item.isBme280)
+	{
+		board.setBme280(item.target == ROOM ? BME280_ADDRESS : HOT_BME280_ADDRESS, 0, 0, 0);
+	}
+	else
+	{
+		board.setDs18b20(item.target == ROOM ? ROOM_SENSOR : HOT_SENSOR, -127);
+	}
+}
+
+// One sensor of the same type for the hot circuit and for the room
+static DynamicJsonDocument getConfigurationFor(const SensorCase& item, uint8_t controlType)
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["PWMs"][0]["ControlType"] = controlType;
+	JsonObject sensorTypes = configuration["Data"]["TemperatureSensors"];
+	if (item.isBme280)
+	{
+		JsonArray ds18b20Items = sensorTypes["DS18B20"]["Items"];
+		ds18b20Items.remove(2);
+		ds18b20Items.remove(0);
+		JsonObject hotSensor = sensorTypes["BME280"]["Items"].createNestedObject();
+		hotSensor["Address"] = HOT_BME280_ADDRESS;
+		hotSensor["Name"] = "Hot";
+		hotSensor["Target"] = HOT_CIRCUIT;
+	}
+	else
+	{
+		sensorTypes["BME280"]["Items"].clear();
+	}
+	return configuration;
+}
+
+static bool isLoad(uint8_t percent)
+{
+	return abs(percent * 255 / 100 - board.getPwm(FAN_PWM_PIN)) <= 1;
+}
+
+static void assertLoadStays(uint8_t percent, uint32_t milliseconds, const char* name)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		device.run(10);
+		TEST_ASSERT_INT_WITHIN_MESSAGE(1, percent * 255 / 100, board.getPwm(FAN_PWM_PIN), name);
+	}
+}
+
+// Returns the time until the load changes. Fails if it changes to anything else.
+static uint32_t measureLoadChange(uint8_t before, uint8_t after, const char* name)
+{
+	TEST_ASSERT_INT_WITHIN_MESSAGE(1, before * 255 / 100, board.getPwm(FAN_PWM_PIN), name);
+	uint32_t time = 0;
+	while (isLoad(before) && time < 60000)
+	{
+		device.run(10);
+		time += 10;
+	}
+	TEST_ASSERT_INT_WITHIN_MESSAGE(1, after * 255 / 100, board.getPwm(FAN_PWM_PIN), name);
+	return time;
+}
+
+static void assertBetween(uint32_t minimum, uint32_t maximum, uint32_t value, const char* name)
+{
+	TEST_ASSERT_GREATER_OR_EQUAL_UINT32_MESSAGE(minimum, value, name);
+	TEST_ASSERT_LESS_OR_EQUAL_UINT32_MESSAGE(maximum, value, name);
+}
+
+static void runAtHalfLoad(DynamicJsonDocument& configuration, float pcVoltage)
+{
+	device.reset();
+	connectSensors();
+	device.setPcVoltage(pcVoltage);
+	device.powerOn(configuration);
+	device.run(10000);
+	assertLoad(50);
+	TEST_ASSERT_EQUAL(pcVoltage > 0, device.isChillerOn());
+}
+
+static void assertFullSpeedAfterWaiting(const SensorCase& item)
+{
+	disconnect(item);
+	assertBetween(WAITING_TIME, READING_TIME + WAITING_TIME, measureLoadChange(50, 100, item.name), item.name);
+	assertLoadStays(100, 600000, item.name);
+}
+
+void fullSpeed_sensorIsLostAndConnectedAgain()
+{
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		for (const SensorCase& item : SENSOR_CASES)
+		{
+			DynamicJsonDocument configuration = getConfigurationFor(item, controlType);
+			runAtHalfLoad(configuration, 12);
+
+			assertFullSpeedAfterWaiting(item);
+			TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), item.name);
+
+			connectSensors();
+			assertBetween(0, READING_TIME + UPDATE_PWM_DELAY, measureLoadChange(100, 50, item.name), item.name);
+			assertLoadStays(50, 30000, item.name);
+		}
+	}
+}
+
+void fullSpeed_chillerIsOff()
+{
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		DynamicJsonDocument configuration = getConfigurationFor(SENSOR_CASES[0], controlType);
+		runAtHalfLoad(configuration, 0);
+		assertFullSpeedAfterWaiting(SENSOR_CASES[0]);
+		TEST_ASSERT_FALSE(device.isChillerOn());
+	}
+}
+
+// Requirement: Measurements for the load curve
+
+// The base configuration has a DS18B20 and a BME280 for the room.
+void loadCurveMeasurements_oneOfTwoRoomSensorsIsNotConnected()
+{
+	for (const SensorCase& item : { SENSOR_CASES[2], SENSOR_CASES[3] })
+	{
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		runAtHalfLoad(configuration, 12);
+		assertFullSpeedAfterWaiting(item);
+	}
+}
+
+void loadCurveMeasurements_temperatureIsNotPossible()
+{
+	// 85 °C is the value of a DS18B20 before its first measurement.
+	for (float temperature : { 85, 126, -56 })
+	{
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		runAtHalfLoad(configuration, 12);
+		board.setDs18b20(HOT_SENSOR, temperature);
+		assertBetween(WAITING_TIME, READING_TIME + WAITING_TIME, measureLoadChange(50, 100, "Hot circuit"), "Hot circuit");
+	}
+}
+
+// Requirement: Load while a measurement is missing
+
+static uint8_t getLoadBelowTheFirstPoint(uint8_t controlType)
+{
+	return controlType == FAN ? 0 : 20;
+}
+
+void missingMeasurement_oneReadingFails()
+{
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		for (const SensorCase& item : SENSOR_CASES)
+		{
+			DynamicJsonDocument configuration = getConfigurationFor(item, controlType);
+			runAtHalfLoad(configuration, 12);
+			// The waiting time starts again after each good reading.
+			for (int i = 0; i < 10; i++)
+			{
+				disconnect(item);
+				assertLoadStays(50, 2000, item.name);
+				connectSensors();
+				assertLoadStays(50, 4500, item.name);
+			}
+		}
+	}
+}
+
+// The output is 0 after the configuration is applied, until the first update.
+static void applyConfiguration(DynamicJsonDocument& configuration)
+{
+	device.send(UPDATE_TEMP_CONFIGURATION, configuration);
+	TEST_ASSERT_EQUAL(0, board.getPwm(FAN_PWM_PIN));
+	device.run(UPDATE_PWM_DELAY);
+}
+
+void missingMeasurement_firstReadingAfterConfigurationFails()
+{
+	const SensorCase& roomBme280 = SENSOR_CASES[3];
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		configuration["Data"]["PWMs"][0]["ControlType"] = controlType;
+		// A ΔT of 0 °C would not be below this point.
+		configuration["Data"]["PWMs"][0]["Value"][0]["Temperature"] = -5;
+		runAtHalfLoad(configuration, 12);
+
+		disconnect(roomBme280);
+		applyConfiguration(configuration);
+		connectSensors();
+
+		uint32_t time = measureLoadChange(getLoadBelowTheFirstPoint(controlType), 50, "Room BME280");
+		assertBetween(0, 2 * UPDATE_PWM_DELAY, time, "Room BME280");
+		assertLoadStays(50, 30000, "Room BME280");
+	}
+}
+
+// Its first reading returns 85 °C.
+void missingMeasurement_configurationHasNewHotCircuitSensor()
+{
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		configuration["Data"]["PWMs"][0]["ControlType"] = controlType;
+		runAtHalfLoad(configuration, 12);
+
+		board.setDs18b20(NEW_HOT_SENSOR, 31);
+		for (size_t i = 0; i < NEW_HOT_SENSOR.size(); i++)
+		{
+			configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"][2]["Address"][i] = NEW_HOT_SENSOR[i];
+		}
+		applyConfiguration(configuration);
+
+		uint32_t time = measureLoadChange(getLoadBelowTheFirstPoint(controlType), 50, "New sensor");
+		assertBetween(0, 2 * UPDATE_PWM_DELAY, time, "New sensor");
+		assertLoadStays(50, 30000, "New sensor");
+	}
+}
+
+void missingMeasurement_configurationIsAppliedWithoutSensor()
+{
+	for (uint8_t controlType : { FAN, COLD_PUMP, HOT_PUMP })
+	{
+		for (const SensorCase& item : SENSOR_CASES)
+		{
+			DynamicJsonDocument configuration = getConfigurationFor(item, controlType);
+			runAtHalfLoad(configuration, 12);
+			assertFullSpeedAfterWaiting(item);
+
+			applyConfiguration(configuration);
+			uint32_t time = measureLoadChange(getLoadBelowTheFirstPoint(controlType), 100, item.name);
+			assertBetween(WAITING_TIME, WAITING_TIME + UPDATE_PWM_DELAY, UPDATE_PWM_DELAY + time, item.name);
+		}
+	}
+}
+
+// The chiller load follows the cold circuit in less than 3 seconds.
+static DynamicJsonDocument getFastChillerConfiguration(const SensorCase& item)
+{
+	DynamicJsonDocument configuration = getConfigurationFor(item, FAN);
+	configuration["Data"]["ChillerType"] = 1;
+	configuration["Data"]["TargetTemperature"] = 21;
+	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 1000;
+	configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = 100;
+	configuration["Data"]["ChillerSettings"]["Ki"] = 0;
+	return configuration;
+}
+
+void missingMeasurement_highChillerLoad()
+{
+	const SensorCase& hotBme280 = SENSOR_CASES[1];
+	DynamicJsonDocument configuration = getFastChillerConfiguration(hotBme280);
+	runAtHalfLoad(configuration, 12);
+
+	disconnect(hotBme280);
+	board.setDs18b20(COLD_SENSOR, 25);
+	TEST_ASSERT_LESS_THAN(4000, measureLoadChange(50, 100, "Chiller load rises"));
+
+	// The load comes from the last measured temperatures again.
+	board.setDs18b20(COLD_SENSOR, 21);
+	TEST_ASSERT_LESS_THAN(4000, measureLoadChange(100, 50, "Chiller load falls"));
+	measureLoadChange(50, 100, "Waiting time is over");
+	assertLoadStays(100, 60000, "Waiting time is over");
+}
+
 // Requirement: Full speed at high chiller load
 // The cold circuit is 1 °C too warm, so the potentiometer value is 45 - Kp of 130.
 
@@ -263,6 +563,15 @@ int main()
 	RUN_TEST(fullSpeed_controlTypeIsNotSpecified);
 	RUN_TEST(fullSpeed_noHotCircuitSensor);
 	RUN_TEST(fullSpeed_noRoomSensor);
+	RUN_TEST(fullSpeed_sensorIsLostAndConnectedAgain);
+	RUN_TEST(fullSpeed_chillerIsOff);
+	RUN_TEST(loadCurveMeasurements_oneOfTwoRoomSensorsIsNotConnected);
+	RUN_TEST(loadCurveMeasurements_temperatureIsNotPossible);
+	RUN_TEST(missingMeasurement_oneReadingFails);
+	RUN_TEST(missingMeasurement_firstReadingAfterConfigurationFails);
+	RUN_TEST(missingMeasurement_configurationHasNewHotCircuitSensor);
+	RUN_TEST(missingMeasurement_configurationIsAppliedWithoutSensor);
+	RUN_TEST(missingMeasurement_highChillerLoad);
 	RUN_TEST(fullSpeedAtHighChillerLoad_aboveTheLimit);
 	RUN_TEST(fullSpeedAtHighChillerLoad_atTheLimit);
 	RUN_TEST(fullSpeedAtHighChillerLoad_turnedOff);

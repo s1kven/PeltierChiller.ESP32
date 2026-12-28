@@ -16,12 +16,18 @@ namespace Services
 	{
 	private:
 
+		const uint32_t _maxTimeWithoutMeasurement = 10000;
+
 		uint32_t _updatePwmDelay;
+		// Below every load curve until the first measurement. Not a number means full speed.
+		float _hotToRoomDeltaT = -INFINITY;
+		uint32_t _measurementTimer;
 		LinkedList<Models::PwmItem*>* _pwmItems;
 
 		Communication::Models::Configurations::PwmsConfiguration* _configuration;
 
 		void initConfiguration();
+		void updateHotToRoomDeltaT();
 		float getCurrentHotToRoomDeltaT();
 		uint8_t getCurrentPwmValue(Models::PwmItem* currentItem, float deltaT);
 		uint8_t convertPercentageToPwm(uint8_t percentageLoad);
