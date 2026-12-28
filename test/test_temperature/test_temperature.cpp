@@ -7,11 +7,10 @@
 static const uint8_t DS18B20_TYPE = 1;
 static const uint8_t BME280_TYPE = 2;
 static const uint8_t NTC_TYPE = 3;
-static const uint8_t NTC_PIN = 34;
 
 // The firmware corrects the ADC value with a table for the ESP32. These values become 2048 and
 // 1024, which is 1/2 and 1/4 of the supply voltage.
-static const uint16_t ADC_AT_HALF_VOLTAGE = 1922;
+static const uint16_t ADC_AT_HALF_VOLTAGE = NTC_AT_25_DEGREES;
 static const uint16_t ADC_AT_QUARTER_VOLTAGE = 935;
 
 void setUp()
@@ -21,21 +20,6 @@ void setUp()
 
 void tearDown()
 {
-}
-
-static void addNtc(DynamicJsonDocument& configuration, uint8_t target)
-{
-	JsonObject ntc = configuration["Data"]["TemperatureSensors"].createNestedObject("NTC");
-	ntc["AdcResolution"] = 12;
-	JsonObject item = ntc.createNestedArray("Items").createNestedObject();
-	item["Address"] = NTC_PIN;
-	item["Name"] = "Case";
-	item["Target"] = target;
-	item["Resistance"] = 10000;
-	item["ResistanceNTC"] = 10000;
-	item["BCoefficient"] = 3950;
-	item["BaseTemperature"] = 25;
-	item["SupplyVoltage"] = 3.3;
 }
 
 static float getReportedTemperature(uint8_t index)
@@ -48,7 +32,7 @@ static float getReportedTemperature(uint8_t index)
 void configuredSensors_severalTypes()
 {
 	DynamicJsonDocument configuration = getBaseConfiguration();
-	addNtc(configuration, 2);
+	addNtc(configuration, NTC_PIN, 2, "Case");
 	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(2);
 	device.powerOn(configuration);
 	device.run(5000);
@@ -72,7 +56,7 @@ void configuredSensors_severalTypes()
 void configuredSensors_withoutATarget()
 {
 	DynamicJsonDocument configuration = getBaseConfiguration();
-	addNtc(configuration, 0);
+	addNtc(configuration, NTC_PIN, 0, "Case");
 	board.setAnalog(NTC_PIN, ADC_AT_QUARTER_VOLTAGE);
 	device.powerOn(configuration);
 	device.run(6000);
@@ -88,7 +72,7 @@ void configuredSensors_withoutATarget()
 void measurementInterval_shorterThanOneSecond()
 {
 	DynamicJsonDocument configuration = getBaseConfiguration();
-	addNtc(configuration, 0);
+	addNtc(configuration, NTC_PIN, 0, "Case");
 	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 500;
 	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(2);
 	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(0);
@@ -103,7 +87,7 @@ void measurementInterval_shorterThanOneSecond()
 void measurementInterval_longerThanOneSecond()
 {
 	DynamicJsonDocument configuration = getBaseConfiguration();
-	addNtc(configuration, 0);
+	addNtc(configuration, NTC_PIN, 0, "Case");
 	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 2000;
 	device.powerOn(configuration);
 	device.run(10000);
@@ -171,7 +155,7 @@ static float measureNtc(uint16_t adcValue)
 	device.reset();
 	board.setAnalog(NTC_PIN, adcValue);
 	DynamicJsonDocument configuration = getBaseConfiguration();
-	addNtc(configuration, 0);
+	addNtc(configuration, NTC_PIN, 0, "Case");
 	device.powerOn(configuration);
 	device.run(5000);
 	return getReportedTemperature(3);
@@ -186,6 +170,56 @@ void ntc_warmerThanItsBaseTemperature()
 {
 	// Rt = 10000 / 3 ohms: 1 / (1 / 298.15 + ln(1 / 3) / 3950) - 273.15 = 51.96
 	TEST_ASSERT_FLOAT_WITHIN(0.1, 51.96, measureNtc(ADC_AT_QUARTER_VOLTAGE));
+}
+
+// Requirement: NTC without a measurement
+// test_chiller and test_pwm check that such an NTC is not used for control.
+
+static void assertNoMeasurement(uint16_t adcValue)
+{
+	for (uint8_t adcResolution : { 9, 10, 11, 12 })
+	{
+		device.reset();
+		board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		addNtc(configuration, NTC_PIN, 0, "Case");
+		configuration["Data"]["TemperatureSensors"]["NTC"]["AdcResolution"] = adcResolution;
+		device.powerOn(configuration);
+		device.run(5000);
+
+		board.setAnalog(NTC_PIN, adcValue);
+		device.run(2000);
+		TEST_ASSERT_EQUAL_FLOAT(-127, getReportedTemperature(3));
+	}
+}
+
+void ntcWithoutMeasurement_wireIsBroken()
+{
+	assertNoMeasurement(NTC_BROKEN_WIRE);
+	assertNoMeasurement(NTC_LOWEST_TEMPERATURE + 1);
+}
+
+void ntcWithoutMeasurement_wiresAreShortCircuited()
+{
+	assertNoMeasurement(NTC_SHORT_CIRCUIT);
+}
+
+void ntcWithoutMeasurement_wireIsConnectedAgain()
+{
+	measureNtc(NTC_BROKEN_WIRE);
+	board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+	device.run(2000);
+	TEST_ASSERT_FLOAT_WITHIN(0.1, 25, getReportedTemperature(3));
+}
+
+void ntcWithoutMeasurement_lowestTemperature()
+{
+	TEST_ASSERT_FLOAT_WITHIN(0.1, -39.7, measureNtc(NTC_LOWEST_TEMPERATURE));
+}
+
+void ntcWithoutMeasurement_highestTemperature()
+{
+	TEST_ASSERT_FLOAT_WITHIN(0.1, 124.7, measureNtc(NTC_HIGHEST_TEMPERATURE));
 }
 
 // Requirement: Several sensors for one target
@@ -245,6 +279,11 @@ int main()
 	RUN_TEST(bme280_twoSensors);
 	RUN_TEST(ntc_atItsBaseTemperature);
 	RUN_TEST(ntc_warmerThanItsBaseTemperature);
+	RUN_TEST(ntcWithoutMeasurement_wireIsBroken);
+	RUN_TEST(ntcWithoutMeasurement_wiresAreShortCircuited);
+	RUN_TEST(ntcWithoutMeasurement_wireIsConnectedAgain);
+	RUN_TEST(ntcWithoutMeasurement_lowestTemperature);
+	RUN_TEST(ntcWithoutMeasurement_highestTemperature);
 	RUN_TEST(severalSensors_averageOfDifferentTypes);
 	RUN_TEST(dewPoint_normalRoom);
 	RUN_TEST(dewPoint_roomSensorsOfDifferentTypes);

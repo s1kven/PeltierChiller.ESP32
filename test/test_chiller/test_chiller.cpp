@@ -349,7 +349,6 @@ void startPc_sensorsAreRequestedInTheFirstSecond()
 
 // A sensor that is not connected or has a short circuit is never measured.
 
-static const uint8_t NTC_PIN = 34;
 static const Ds18b20Address SECOND_COLD_SENSOR = {{ 40, 5, 5, 5, 5, 5, 5, 100 }};
 
 static void addSecondColdSensor(DynamicJsonDocument& configuration)
@@ -401,24 +400,41 @@ void startPc_coldBme280IsNotConnected()
 	assertPcDoesNotStart(configuration);
 }
 
-void startPc_coldNtcHasAShortCircuit()
-{
-	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
-	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
-	JsonObject ntc = configuration["Data"]["TemperatureSensors"].createNestedObject("NTC");
-	ntc["AdcResolution"] = 12;
-	JsonObject item = ntc.createNestedArray("Items").createNestedObject();
-	item["Address"] = NTC_PIN;
-	item["Name"] = "Cold";
-	item["Target"] = 3;
-	item["Resistance"] = 10000;
-	item["ResistanceNTC"] = 10000;
-	item["BCoefficient"] = 3950;
-	item["BaseTemperature"] = 25;
-	item["SupplyVoltage"] = 3.3;
+static const uint8_t ROOM = 1;
+static const uint8_t COLD_CIRCUIT = 3;
 
-	board.setAnalog(NTC_PIN, 0);
-	assertPcDoesNotStart(configuration);
+// One NTC measures the target instead of the other sensors.
+static void replaceSensorsWithNtc(DynamicJsonDocument& configuration, uint8_t target)
+{
+	JsonObject sensorTypes = configuration["Data"]["TemperatureSensors"];
+	if (target == ROOM)
+	{
+		sensorTypes["BME280"]["Items"].clear();
+	}
+	sensorTypes["DS18B20"]["Items"].remove(target == ROOM ? 0 : 1);
+	addNtc(configuration, NTC_PIN, target, "NTC");
+}
+
+void startPc_coldNtcHasNoMeasurement()
+{
+	for (uint16_t adcValue : { NTC_BROKEN_WIRE, uint16_t(NTC_LOWEST_TEMPERATURE + 1), NTC_SHORT_CIRCUIT })
+	{
+		device.reset();
+		board.setAnalog(NTC_PIN, adcValue);
+		DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+		replaceSensorsWithNtc(configuration, COLD_CIRCUIT);
+		assertPcDoesNotStart(configuration);
+	}
+}
+
+void startPc_coldNtcAtItsLowestTemperature()
+{
+	board.setAnalog(NTC_PIN, NTC_LOWEST_TEMPERATURE);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	replaceSensorsWithNtc(configuration, COLD_CIRCUIT);
+	device.powerOn(configuration);
+	device.pressPowerButton(200);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
 }
 
 // Requirement: Power button while the PC is on
@@ -718,6 +734,38 @@ void measurements_ds18b20ReportsItsStartValue()
 	assertValueStays(10, 30000);
 }
 
+// The NTC and the target temperature are at 25 °C, and the potentiometer value is 45.
+static DynamicJsonDocument getNtcConfiguration(uint8_t target)
+{
+	board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	if (target == COLD_CIRCUIT)
+	{
+		configuration["Data"]["ChillerType"] = 1;
+		configuration["Data"]["TargetTemperature"] = 25;
+	}
+	replaceSensorsWithNtc(configuration, target);
+	return configuration;
+}
+
+// Without a measurement the value would be 10.
+void measurements_ntcAtTheEndsOfItsRange()
+{
+	DynamicJsonDocument configuration = getNtcConfiguration(COLD_CIRCUIT);
+	powerOnWithRunningPc(configuration);
+	board.setAnalog(NTC_PIN, NTC_HIGHEST_TEMPERATURE);
+	measureChange(45, 130);
+	assertValueStays(130, 30000);
+
+	device.reset();
+	configuration = getNtcConfiguration(ROOM);
+	powerOnWithRunningPc(configuration);
+	// The target temperature becomes -43.7 °C.
+	board.setAnalog(NTC_PIN, NTC_LOWEST_TEMPERATURE);
+	measureChange(45, 130);
+	assertValueStays(130, 30000);
+}
+
 // Requirement: Cooling power without a measurement
 // The DS18B20 of the simulated board shows a change at the second reading, after up to 4 seconds.
 
@@ -821,6 +869,50 @@ void withoutMeasurement_sensorIsLostAndConnectedAgain()
 		connectSensors(item);
 		TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(READING_TIME + 10, measureChange(10, 45), item.name);
 		assertValueStays(45, 30000);
+	}
+}
+
+static const uint16_t NTC_WITHOUT_MEASUREMENT[] = { NTC_BROKEN_WIRE, NTC_LOWEST_TEMPERATURE + 1, NTC_SHORT_CIRCUIT };
+
+void withoutMeasurement_ntcIsLostAndConnectedAgain()
+{
+	for (uint8_t target : { COLD_CIRCUIT, ROOM })
+	{
+		for (uint16_t adcValue : NTC_WITHOUT_MEASUREMENT)
+		{
+			device.reset();
+			DynamicJsonDocument configuration = getNtcConfiguration(target);
+			powerOnWithRunningPc(configuration);
+
+			board.setAnalog(NTC_PIN, adcValue);
+			TEST_ASSERT_LESS_OR_EQUAL(READING_TIME + 2 * COMPUTE_PID_DELAY, measureChange(45, 10));
+			assertValueStays(10, 60000);
+			TEST_ASSERT_TRUE(device.isChillerOn());
+
+			board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+			TEST_ASSERT_LESS_OR_EQUAL(READING_TIME + 10, measureChange(10, 45));
+			assertValueStays(45, 30000);
+		}
+	}
+}
+
+void withoutMeasurement_oneReadingOfAnNtcFails()
+{
+	for (uint8_t target : { COLD_CIRCUIT, ROOM })
+	{
+		for (uint16_t adcValue : NTC_WITHOUT_MEASUREMENT)
+		{
+			device.reset();
+			DynamicJsonDocument configuration = getNtcConfiguration(target);
+			powerOnWithRunningPc(configuration);
+			for (int i = 0; i < 20; i++)
+			{
+				board.setAnalog(NTC_PIN, adcValue);
+				assertValueStays(45, 2000);
+				board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+				assertValueStays(45, 8500);
+			}
+		}
 	}
 }
 
@@ -962,7 +1054,8 @@ int main()
 	RUN_TEST(startPc_coldDs18b20IsNotConnected);
 	RUN_TEST(startPc_oneOfTwoColdSensorsIsNotConnected);
 	RUN_TEST(startPc_coldBme280IsNotConnected);
-	RUN_TEST(startPc_coldNtcHasAShortCircuit);
+	RUN_TEST(startPc_coldNtcHasNoMeasurement);
+	RUN_TEST(startPc_coldNtcAtItsLowestTemperature);
 	RUN_TEST(powerButtonWhilePcIsOn_pcShutsDown);
 	RUN_TEST(powerButtonWhilePcIsOn_pcIgnoresThePress);
 	RUN_TEST(targetTemperature_fixed);
@@ -980,10 +1073,13 @@ int main()
 	RUN_TEST(measurements_oneOfTwoColdSensorsIsNotConnected);
 	RUN_TEST(measurements_temperatureIsOutsideTheRange);
 	RUN_TEST(measurements_ds18b20ReportsItsStartValue);
+	RUN_TEST(measurements_ntcAtTheEndsOfItsRange);
 	RUN_TEST(withoutMeasurement_sensorIsNotMeasuredYet);
 	RUN_TEST(withoutMeasurement_sensorIsNotMeasuredYetAfterPowerOn);
 	RUN_TEST(withoutMeasurement_oneReadingFails);
 	RUN_TEST(withoutMeasurement_sensorIsLostAndConnectedAgain);
+	RUN_TEST(withoutMeasurement_ntcIsLostAndConnectedAgain);
+	RUN_TEST(withoutMeasurement_oneReadingOfAnNtcFails);
 	RUN_TEST(withoutMeasurement_integralIsKept);
 	RUN_TEST(potentiometerLimits_valueIsTooHigh);
 	RUN_TEST(potentiometerLimits_valueIsTooLow);

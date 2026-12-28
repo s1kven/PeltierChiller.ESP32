@@ -25,8 +25,14 @@ void Models::TemperatureSensors::NTC::sensorRequest()
 {
 	float Vout, Rt = 0;
 
-	float value = analogRead(_sensorAddress);
-	value = ADC_LUT[(int)value];
+	uint16_t adcValue = analogRead(_sensorAddress);
+	if (adcValue == 0 || adcValue >= _brokenWireAdcValue)
+	{
+		_temperature = _temperatureWithoutMeasurement;
+		return;
+	}
+
+	float value = ADC_LUT[adcValue];
 	Vout = value * _ntcVoltage / _adcMaxValue;
 	Rt = _resistance * Vout / (_ntcVoltage - Vout);
 	_temperature = (1 / (1 / (_baseNTCTemp + _zeroCbyK) + log(Rt / _resistanceNTC) / _bCoefficient))-_zeroCbyK;

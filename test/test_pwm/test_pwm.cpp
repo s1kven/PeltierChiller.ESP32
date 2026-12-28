@@ -191,23 +191,33 @@ static const uint8_t UPDATE_TEMP_CONFIGURATION = 53;
 static const uint8_t ROOM = 1;
 static const uint8_t HOT_CIRCUIT = 4;
 static const uint8_t HOT_BME280_ADDRESS = 119;
+static const uint8_t HOT_NTC_PIN = 39;
+static const uint16_t NTC_AT_31_DEGREES = 1655;
 static const Ds18b20Address NEW_HOT_SENSOR = {{ 40, 5, 5, 5, 5, 5, 5, 107 }};
 static const uint32_t READING_TIME = 4000;
 static const uint32_t UPDATE_PWM_DELAY = 1000;
 static const uint32_t WAITING_TIME = 10000;
 
+enum class SensorType { ds18b20, bme280, ntc };
+
 struct SensorCase
 {
 	const char* name;
-	bool isBme280;
+	SensorType type;
 	uint8_t target;
+	// Only for an NTC
+	uint16_t adcValueWhenLost;
 };
 
 static const SensorCase SENSOR_CASES[] = {
-	{ "Hot circuit DS18B20", false, HOT_CIRCUIT },
-	{ "Hot circuit BME280", true, HOT_CIRCUIT },
-	{ "Room DS18B20", false, ROOM },
-	{ "Room BME280", true, ROOM }
+	{ "Hot circuit DS18B20", SensorType::ds18b20, HOT_CIRCUIT, 0 },
+	{ "Hot circuit BME280", SensorType::bme280, HOT_CIRCUIT, 0 },
+	{ "Room DS18B20", SensorType::ds18b20, ROOM, 0 },
+	{ "Room BME280", SensorType::bme280, ROOM, 0 },
+	{ "Hot circuit NTC, broken wire", SensorType::ntc, HOT_CIRCUIT, NTC_BROKEN_WIRE },
+	{ "Hot circuit NTC, short circuit", SensorType::ntc, HOT_CIRCUIT, NTC_SHORT_CIRCUIT },
+	{ "Room NTC, broken wire", SensorType::ntc, ROOM, NTC_BROKEN_WIRE },
+	{ "Room NTC, short circuit", SensorType::ntc, ROOM, NTC_SHORT_CIRCUIT }
 };
 
 static void connectSensors()
@@ -215,17 +225,23 @@ static void connectSensors()
 	device.setRoomTemperature(25);
 	board.setDs18b20(HOT_SENSOR, 31);
 	board.setBme280(HOT_BME280_ADDRESS, 31, 50, 101325);
+	board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+	board.setAnalog(HOT_NTC_PIN, NTC_AT_31_DEGREES);
 }
 
 static void disconnect(const SensorCase& item)
 {
-	if (item.isBme280)
+	switch (item.type)
 	{
-		board.setBme280(item.target == ROOM ? BME280_ADDRESS : HOT_BME280_ADDRESS, 0, 0, 0);
-	}
-	else
-	{
+	case SensorType::ds18b20:
 		board.setDs18b20(item.target == ROOM ? ROOM_SENSOR : HOT_SENSOR, -127);
+		break;
+	case SensorType::bme280:
+		board.setBme280(item.target == ROOM ? BME280_ADDRESS : HOT_BME280_ADDRESS, 0, 0, 0);
+		break;
+	case SensorType::ntc:
+		board.setAnalog(item.target == ROOM ? NTC_PIN : HOT_NTC_PIN, item.adcValueWhenLost);
+		break;
 	}
 }
 
@@ -235,11 +251,14 @@ static DynamicJsonDocument getConfigurationFor(const SensorCase& item, uint8_t c
 	DynamicJsonDocument configuration = getBaseConfiguration();
 	configuration["Data"]["PWMs"][0]["ControlType"] = controlType;
 	JsonObject sensorTypes = configuration["Data"]["TemperatureSensors"];
-	if (item.isBme280)
+	if (item.type != SensorType::ds18b20)
 	{
 		JsonArray ds18b20Items = sensorTypes["DS18B20"]["Items"];
 		ds18b20Items.remove(2);
 		ds18b20Items.remove(0);
+	}
+	if (item.type == SensorType::bme280)
+	{
 		JsonObject hotSensor = sensorTypes["BME280"]["Items"].createNestedObject();
 		hotSensor["Address"] = HOT_BME280_ADDRESS;
 		hotSensor["Name"] = "Hot";
@@ -248,6 +267,11 @@ static DynamicJsonDocument getConfigurationFor(const SensorCase& item, uint8_t c
 	else
 	{
 		sensorTypes["BME280"]["Items"].clear();
+	}
+	if (item.type == SensorType::ntc)
+	{
+		addNtc(configuration, NTC_PIN, ROOM, "Room");
+		addNtc(configuration, HOT_NTC_PIN, HOT_CIRCUIT, "Hot");
 	}
 	return configuration;
 }
@@ -356,6 +380,40 @@ void loadCurveMeasurements_temperatureIsNotPossible()
 		runAtHalfLoad(configuration, 12);
 		board.setDs18b20(HOT_SENSOR, temperature);
 		assertBetween(WAITING_TIME, READING_TIME + WAITING_TIME, measureLoadChange(50, 100, "Hot circuit"), "Hot circuit");
+	}
+}
+
+struct NtcLimitCase
+{
+	const char* name;
+	uint8_t pin;
+	uint16_t adcValue;
+	// 0 and 80 are the ends of the load curve, 100 means that the measurement is missing.
+	uint8_t load;
+};
+
+static const NtcLimitCase NTC_LIMIT_CASES[] = {
+	{ "Hot circuit, lowest temperature", HOT_NTC_PIN, NTC_LOWEST_TEMPERATURE, 0 },
+	{ "Hot circuit, below the lowest temperature", HOT_NTC_PIN, NTC_LOWEST_TEMPERATURE + 1, 100 },
+	{ "Hot circuit, highest temperature", HOT_NTC_PIN, NTC_HIGHEST_TEMPERATURE, 80 },
+	{ "Hot circuit, above the highest temperature", HOT_NTC_PIN, NTC_HIGHEST_TEMPERATURE - 1, 100 },
+	{ "Room, lowest temperature", NTC_PIN, NTC_LOWEST_TEMPERATURE, 80 },
+	{ "Room, below the lowest temperature", NTC_PIN, NTC_LOWEST_TEMPERATURE + 1, 100 },
+	{ "Room, highest temperature", NTC_PIN, NTC_HIGHEST_TEMPERATURE, 0 },
+	{ "Room, above the highest temperature", NTC_PIN, NTC_HIGHEST_TEMPERATURE - 1, 100 }
+};
+
+void loadCurveMeasurements_ntcAtTheEndsOfItsRange()
+{
+	for (const NtcLimitCase& item : NTC_LIMIT_CASES)
+	{
+		DynamicJsonDocument configuration = getConfigurationFor(SENSOR_CASES[4], FAN);
+		// The room temperature also changes the target temperature and so the chiller load.
+		configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = -1;
+		runAtHalfLoad(configuration, 12);
+		board.setAnalog(item.pin, item.adcValue);
+		measureLoadChange(50, item.load, item.name);
+		assertLoadStays(item.load, 30000, item.name);
 	}
 }
 
@@ -567,6 +625,7 @@ int main()
 	RUN_TEST(fullSpeed_chillerIsOff);
 	RUN_TEST(loadCurveMeasurements_oneOfTwoRoomSensorsIsNotConnected);
 	RUN_TEST(loadCurveMeasurements_temperatureIsNotPossible);
+	RUN_TEST(loadCurveMeasurements_ntcAtTheEndsOfItsRange);
 	RUN_TEST(missingMeasurement_oneReadingFails);
 	RUN_TEST(missingMeasurement_firstReadingAfterConfigurationFails);
 	RUN_TEST(missingMeasurement_configurationHasNewHotCircuitSensor);
