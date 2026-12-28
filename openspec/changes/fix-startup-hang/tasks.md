@@ -13,7 +13,7 @@ copy of `diagram.json` and do not commit it.
 
 - [ ] 2.1 Start with `cpuFrequency` 4 and 6. Verify that the device sends `ResponseType` 100 with `Success` true, and then status messages
 - [ ] 2.2 Start with the default speed and run scenarios 1, 19 and 20 from `simulation/scenarios.md`. Verify that the requests are answered. The wrong text in the reply of scenario 20 is issue #10
-- [ ] 2.3 Write the results in `test-results.md` in this change. If a run was not done, say so there
+- [x] 2.3 Write the results in `test-results.md` in this change. If a run was not done, say so there
 
 ## 3. Board
 
