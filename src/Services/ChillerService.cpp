@@ -233,6 +233,7 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		{
 			_state = Models::Enums::ChillerState::enabling;
 			_startWaitTimer = millis();
+			_isPcOnBeforeStart = false;
 		}
 		else
 		{
@@ -247,6 +248,19 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		digitalWrite(_chillerSignalPin, HIGH);
 		// A press that is being passed on is always finished, whatever the temperature does.
 		bool isPressStarted = _powerSignalTimer != _oldPowerSignalTimer;
+		// The PC was turned on in another way, so the waiting press would turn it off.
+		bool isPcOnBeforeStart = _isDelayEnablingPc && !isPressStarted && pcVoltage > _voltmeterThreshold;
+		if (isPcOnBeforeStart && !_isPcOnBeforeStart)
+		{
+			_pcOnTimer = millis();
+		}
+		_isPcOnBeforeStart = isPcOnBeforeStart;
+		if (isPcOnBeforeStart && millis() - _pcOnTimer >= _minPcOnTime)
+		{
+			_powerButton->setLastPressMillis(0);
+			_state = Models::Enums::ChillerState::temperatureMaintaining;
+			break;
+		}
 		if (!_isDelayEnablingPc || isPressStarted || areSensorsMeasured())
 		{
 			_startWaitTimer = millis();
@@ -260,7 +274,7 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 			_state = Models::Enums::ChillerState::off;
 			break;
 		}
-		if (_powerButton->getLastPressMillis() > 0 &&
+		if (_powerButton->getLastPressMillis() > 0 && !isPcOnBeforeStart &&
 			(!_isDelayEnablingPc || isPressStarted || isTargetTemperatureReached()))
 		{
 			digitalWrite(_powerSignalPin, HIGH);

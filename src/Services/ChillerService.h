@@ -64,6 +64,10 @@ namespace Services
 		bool _isWaitingForSensors = false;
 		uint32_t _sensorsWaitTimer = 0;
 		uint32_t _startWaitTimer = 0;
+		// A shorter time above the threshold is a disturbance.
+		const uint32_t _minPcOnTime = 1000;
+		bool _isPcOnBeforeStart = false;
+		uint32_t _pcOnTimer = 0;
 		float _integral = 0;
 		float _prevErr = 0;
 

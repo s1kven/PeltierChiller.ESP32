@@ -1320,6 +1320,354 @@ void cancelStart_allSensorsWork()
 	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
 }
 
+// Requirement: PC is turned on before the start
+
+// The PC voltage has to be above the threshold for this time.
+static const uint32_t PC_ON_TIME = 1000;
+
+static const LostSensorCase& ROOM_DIFFERENCE = LOST_SENSOR_CASES[1];
+static const LostSensorCase& DEW_POINT_DIFFERENCE = LOST_SENSOR_CASES[4];
+
+// Checks in every round that the chiller is on and PowerSignal is LOW.
+static void assertPcIsNotPressed(uint32_t milliseconds, const char* name)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		device.run(10);
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), name);
+		TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+	}
+}
+
+// The calculated dew point is not exactly 14 °C, so the temperature is a little below the target.
+static void setColdCircuitToTheTarget(const LostSensorCase& item)
+{
+	board.setDs18b20(COLD_SENSOR, item.coldTemperature - 0.1);
+}
+
+static void setPcVoltageFor(uint32_t milliseconds)
+{
+	device.setPcVoltage(12);
+	device.run(milliseconds);
+	device.setPcVoltage(0);
+}
+
+void pcOnBeforeStart_pcIsTurnedOnWhileCooling()
+{
+	for (const LostSensorCase* item : { &LOST_COLD_SENSOR, &ROOM_DIFFERENCE, &DEW_POINT_DIFFERENCE })
+	{
+		startCooling(*item);
+		device.setPcVoltage(12);
+		assertPcIsNotPressed(60000, item->name);
+		setColdCircuitToTheTarget(*item);
+		assertPcIsNotPressed(60000, item->name);
+	}
+}
+
+void pcOnBeforeStart_potentiometerValueIsCalculated()
+{
+	startCooling(LOST_COLD_SENSOR);
+	board.setDs18b20(COLD_SENSOR, 22);
+	assertCoolsBeforeStart(10000, "1 °C too warm");
+
+	device.setPcVoltage(12);
+
+	uint32_t time = 0;
+	while (device.getPotentiometerValue() == 130)
+	{
+		TEST_ASSERT_LESS_THAN(10000, time);
+		device.run(10);
+		time += 10;
+	}
+	TEST_ASSERT_UINT32_WITHIN(30, PC_ON_TIME, time);
+	// Three calculations with an error of -4 before the press, and now one with -1. The integral is
+	// -260: 50 + 26 - 15 + 45 = 106
+	TEST_ASSERT_INT_WITHIN(1, 106, device.getPotentiometerValue());
+}
+
+// Returns how long it takes until the press is passed on after the cold circuit is at the target.
+static uint32_t measureTimeUntilStart()
+{
+	startCooling(LOST_COLD_SENSOR);
+	setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+	uint32_t time = 0;
+	while (!device.isPowerSignalOn())
+	{
+		TEST_ASSERT_LESS_THAN(10000, time);
+		device.run(10);
+		time += 10;
+	}
+	return time;
+}
+
+void pcOnBeforeStart_targetIsReachedRightAfterThePcWasTurnedOn()
+{
+	uint32_t timeUntilStart = measureTimeUntilStart();
+	// With 10 ms, the first reading above the threshold is in the round that would start the PC.
+	for (uint32_t pcOnTime : { 10, 20, 130, 500, 980, 990, 1000, 1010, 1020, 1500 })
+	{
+		char name[40];
+		snprintf(name, sizeof(name), "Target reached after %d ms", (int)pcOnTime);
+		startCooling(LOST_COLD_SENSOR);
+		setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+		device.run(timeUntilStart - pcOnTime);
+		TEST_ASSERT_FALSE_MESSAGE(device.isPowerSignalOn(), name);
+
+		device.setPcVoltage(12);
+		assertPcIsNotPressed(20000, name);
+	}
+}
+
+void pcOnBeforeStart_disturbance()
+{
+	struct Disturbance
+	{
+		const char* name;
+		uint32_t duration;
+		uint32_t pause;
+		int count;
+	};
+	static const Disturbance DISTURBANCES[] = {
+		{ "10 ms once", 10, 10, 1 },
+		{ "10 ms, 200 times", 10, 10, 200 },
+		{ "100 ms, 50 times", 100, 50, 50 },
+		{ "500 ms, 10 times", 500, 10, 10 },
+		{ "990 ms, 5 times", 990, 10, 5 }
+	};
+	for (const Disturbance& item : DISTURBANCES)
+	{
+		startCooling(LOST_COLD_SENSOR);
+		for (int i = 0; i < item.count; i++)
+		{
+			device.setPcVoltage(12);
+			assertCoolsBeforeStart(item.duration, item.name);
+			device.setPcVoltage(0);
+			assertCoolsBeforeStart(item.pause, item.name);
+		}
+		assertCoolsBeforeStart(5000, item.name);
+
+		setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, measurePowerSignal(), item.name);
+	}
+}
+
+// The start waits until the disturbance is over.
+void pcOnBeforeStart_disturbanceWhenTheTargetIsReached()
+{
+	uint32_t timeUntilStart = measureTimeUntilStart();
+	startCooling(LOST_COLD_SENSOR);
+	setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+	device.run(timeUntilStart - 200);
+	device.setPcVoltage(12);
+	assertPcIsNotPressed(500, "During the disturbance");
+	device.setPcVoltage(0);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+// Reading the sensors or a request can delay the next round, so two readings say nothing about the
+// time between them.
+void pcOnBeforeStart_disturbanceWithSlowRounds()
+{
+	startCooling(LOST_COLD_SENSOR);
+
+	// Two disturbed readings, 130 ms apart
+	device.setPcVoltage(12);
+	device.run(10);
+	board.addTime(120);
+	device.run(10);
+	device.setPcVoltage(0);
+	assertPcIsNotPressed(1000, "130 ms between two disturbed readings");
+
+	// One disturbed reading after a long pause
+	board.addTime(3 * PC_ON_TIME);
+	setPcVoltageFor(10);
+	assertPcIsNotPressed(1000, "Pause before the disturbed reading");
+
+	// One disturbed reading before a long pause
+	setPcVoltageFor(10);
+	board.addTime(3 * PC_ON_TIME);
+	assertPcIsNotPressed(1000, "Pause after the disturbed reading");
+
+	setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+// The PC voltage rises shortly before the start is cancelled because of a sensor. This must not
+// count for the next start.
+void pcOnBeforeStart_disturbanceAfterACancelledStart()
+{
+	for (uint32_t delay = 0; delay <= 50; delay += 10)
+	{
+		startCooling(LOST_COLD_SENSOR);
+		LOST_COLD_SENSOR.disconnect();
+		uint32_t timeUntilCancel = measureTimeUntilCancel(LOST_COLD_SENSOR.name);
+		startCooling(LOST_COLD_SENSOR);
+		LOST_COLD_SENSOR.disconnect();
+		device.run(timeUntilCancel - 100);
+		TEST_ASSERT_TRUE(device.isChillerOn());
+		setPcVoltageFor(100);
+		device.run(10);
+		TEST_ASSERT_FALSE(device.isChillerOn());
+		connectSensors(LOST_COLD_SENSOR);
+		board.setDs18b20(COLD_SENSOR, 25);
+		device.run(10000);
+
+		device.pressPowerButton(200);
+		device.run(delay);
+		bool isCooling = device.isChillerOn();
+		setPcVoltageFor(10);
+		device.run(1000);
+		// A disturbance before the press is registered has no effect either.
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), isCooling ? "While cooling" : "Before cooling");
+		setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+		TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+	}
+}
+
+void pcOnBeforeStart_pcTurnsOffAgain()
+{
+	for (uint32_t pcOnTime : { PC_ON_TIME + 100, (uint32_t)30000 })
+	{
+		const char* name = pcOnTime == 30000 ? "30 s" : "1.1 s";
+		startCooling(LOST_COLD_SENSOR);
+		setPcVoltageFor(pcOnTime);
+		device.run(20);
+		assertStaysOff(10000, name);
+		setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+		assertStaysOff(30000, name);
+
+		device.pressPowerButton(300);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 300, measurePowerSignal(), name);
+	}
+}
+
+void pcOnBeforeStart_buttonIsPressedAgain()
+{
+	startCooling(LOST_COLD_SENSOR);
+	device.setPcVoltage(12);
+	device.run(PC_ON_TIME + 100);
+
+	std::vector<uint32_t> presses = getPassedOnPresses({ { LOW, 500 } });
+
+	TEST_ASSERT_EQUAL(1, presses.size());
+	TEST_ASSERT_UINT32_WITHIN(30, 500, presses[0]);
+	setColdCircuitToTheTarget(LOST_COLD_SENSOR);
+	assertPcIsNotPressed(20000, "At the target");
+}
+
+void pcOnBeforeStart_sensorIsNotConnected()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		startCooling(item);
+		item.disconnect();
+		device.run(READING_TIME);
+		device.setPcVoltage(12);
+		assertPcIsNotPressed(30000, item.name);
+		connectSensors(item);
+		setColdCircuitToTheTarget(item);
+		assertPcIsNotPressed(30000, item.name);
+
+		// The chiller turns off with the PC, much earlier than after START_WAITING_TIME.
+		startCooling(item);
+		item.disconnect();
+		device.run(READING_TIME);
+		device.setPcVoltage(12);
+		assertPcIsNotPressed(PC_ON_TIME + 100, item.name);
+		device.setPcVoltage(0);
+		device.run(20);
+		assertStaysOff(30000, item.name);
+	}
+}
+
+// Requirement: Start the PC
+
+void startPc_voltageRisesWhileThePressIsPassedOn()
+{
+	for (bool isCoolingFirst : { true, false })
+	{
+		for (uint32_t pcOnTime : { 0, 10, 500, 2900 })
+		{
+			device.reset();
+			board.setDs18b20(COLD_SENSOR, 20);
+			DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+			configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = isCoolingFirst;
+			device.powerOn(configuration);
+			device.run(10000);
+			device.pressPowerButton(3000);
+			device.run(20);
+			TEST_ASSERT_TRUE(device.isPowerSignalOn());
+
+			uint32_t duration = 10;
+			for (uint32_t time = 0; time < 10000; time += 10)
+			{
+				if (time == pcOnTime)
+				{
+					device.setPcVoltage(12);
+				}
+				device.run(10);
+				duration += device.isPowerSignalOn() ? 10 : 0;
+				TEST_ASSERT_TRUE(device.isChillerOn());
+			}
+			TEST_ASSERT_UINT32_WITHIN(50, 3000, duration);
+		}
+	}
+}
+
+// The press never waits, so the PC cannot be turned on in another way much earlier.
+void startPc_immediatelyWhenThePcIsTurnedOnAfterThePress()
+{
+	for (uint32_t delay = 0; delay <= 50; delay += 10)
+	{
+		device.reset();
+		board.setDs18b20(COLD_SENSOR, 25);
+		DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+		configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = false;
+		device.powerOn(configuration);
+		device.run(10000);
+
+		board.setLevel(POWER_BUTTON_PIN, LOW);
+		device.run(300);
+		board.setLevel(POWER_BUTTON_PIN, HIGH);
+		uint32_t duration = 0;
+		for (uint32_t time = 0; time < 5000; time += 10)
+		{
+			if (time == delay)
+			{
+				device.setPcVoltage(12);
+			}
+			device.run(10);
+			duration += device.isPowerSignalOn() ? 10 : 0;
+		}
+		TEST_ASSERT_UINT32_WITHIN(50, 300, duration);
+		TEST_ASSERT_TRUE(device.isChillerOn());
+	}
+}
+
+// Requirement: Power button while the PC is on
+
+void powerButtonWhilePcIsOn_pcIsTurnedOnBeforeTheRelease()
+{
+	for (bool isCoolingFirst : { true, false })
+	{
+		device.reset();
+		board.setDs18b20(COLD_SENSOR, 25);
+		DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+		configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = isCoolingFirst;
+		device.powerOn(configuration);
+		device.run(10000);
+
+		board.setLevel(POWER_BUTTON_PIN, LOW);
+		device.run(200);
+		device.setPcVoltage(12);
+		std::vector<uint32_t> presses = getPassedOnPresses({ { LOW, 100 } });
+
+		TEST_ASSERT_EQUAL(1, presses.size());
+		TEST_ASSERT_UINT32_WITHIN(30, 300, presses[0]);
+		TEST_ASSERT_TRUE(device.isChillerOn());
+	}
+}
+
 // Requirement: Potentiometer limits
 // getPotentiometerValue() also checks the I2C address, the register and the number of bytes.
 
@@ -1484,6 +1832,19 @@ int main()
 	RUN_TEST(cancelStart_pressIsAlreadyPassedOn);
 	RUN_TEST(cancelStart_optionIsOff);
 	RUN_TEST(cancelStart_allSensorsWork);
+	RUN_TEST(pcOnBeforeStart_pcIsTurnedOnWhileCooling);
+	RUN_TEST(pcOnBeforeStart_potentiometerValueIsCalculated);
+	RUN_TEST(pcOnBeforeStart_targetIsReachedRightAfterThePcWasTurnedOn);
+	RUN_TEST(pcOnBeforeStart_disturbance);
+	RUN_TEST(pcOnBeforeStart_disturbanceWhenTheTargetIsReached);
+	RUN_TEST(pcOnBeforeStart_disturbanceWithSlowRounds);
+	RUN_TEST(pcOnBeforeStart_disturbanceAfterACancelledStart);
+	RUN_TEST(pcOnBeforeStart_pcTurnsOffAgain);
+	RUN_TEST(pcOnBeforeStart_buttonIsPressedAgain);
+	RUN_TEST(pcOnBeforeStart_sensorIsNotConnected);
+	RUN_TEST(startPc_voltageRisesWhileThePressIsPassedOn);
+	RUN_TEST(startPc_immediatelyWhenThePcIsTurnedOnAfterThePress);
+	RUN_TEST(powerButtonWhilePcIsOn_pcIsTurnedOnBeforeTheRelease);
 	RUN_TEST(potentiometerLimits_valueIsTooHigh);
 	RUN_TEST(potentiometerLimits_valueIsTooLow);
 	RUN_TEST(chillerLoad_halfLoad);
