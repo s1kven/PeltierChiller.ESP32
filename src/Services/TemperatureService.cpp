@@ -139,6 +139,50 @@ float Services::TemperatureService::getDewPointTemperature(Models::Enums::Temper
 	return dewPointTemperature;
 }
 
+bool Services::TemperatureService::isMeasured(Models::Enums::TemperatureSensorTarget target)
+{
+	bool isAnySensorFound = false;
+
+	for (uint8_t index = 0; index < _temperatureSensors->size(); index++)
+	{
+		Models::TemperatureSensors::BaseSensor* sensor = _temperatureSensors->get(index);
+		if (sensor->getSensorTarget() == target)
+		{
+			if (!isSensorMeasured(sensor))
+			{
+				return false;
+			}
+			isAnySensorFound = true;
+		}
+	}
+
+	return isAnySensorFound;
+}
+
+bool Services::TemperatureService::isSensorMeasured(Models::TemperatureSensors::BaseSensor* sensor)
+{
+	// The sensors cannot measure anything outside this range. A DS18B20 that is not connected returns
+	// -127, and an NTC with a short circuit about -273. An NTC with a broken wire is not recognised:
+	// it looks like a low temperature.
+	float temperature = sensor->getTemperature();
+	if (!_areSensorsRead || !(temperature >= -55 && temperature <= 125))
+	{
+		return false;
+	}
+
+	switch (sensor->getSensorType())
+	{
+	case Models::Enums::TemperatureSensorType::DS18B20:
+		// The value before the first conversion
+		return temperature != 85;
+	case Models::Enums::TemperatureSensorType::BME280:
+		// Everything is 0 when it is not connected.
+		return ((Models::TemperatureSensors::BME280*)sensor)->getPressure() > 0;
+	default:
+		return true;
+	}
+}
+
 float Services::TemperatureService::getSensorTemperature(uint8_t sensorIndex)
 {
 	Models::TemperatureSensors::BaseSensor* sensor = _temperatureSensors->get(sensorIndex);
@@ -172,6 +216,9 @@ void Services::TemperatureService::requestSensors(uint16_t _sensorsRequestDelay)
 		{
 			_temperatureSensors->get(index)->sensorRequest();
 		}
+
+		// DS18B20 and BME280 ignore requests in the first second after startup.
+		_areSensorsRead = _areSensorsRead || _sensorsRequestTimer >= 1000;
 	}
 }
 

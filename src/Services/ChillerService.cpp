@@ -41,10 +41,6 @@ void Services::ChillerService::initConfiguration()
 {
 	_chillerType = _configuration->getChillerType();
 	_setTemperature = _configuration->getTargetCircuitTemperature();
-	if (_chillerType == ChillerType::fixedTemperature)
-	{
-		_targetTemperature = _setTemperature;
-	}
 
 	Communication::Models::Configurations::PinsConfiguration* pinsConfiguration = _configuration->getPinsConfiguration();
 	_powerButtonPin = pinsConfiguration->getPowerButton();
@@ -115,18 +111,7 @@ void Services::ChillerService::manageChillerLoad()
 		else
 		{
 			float coldT = _temperatureService->getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::coldCircuit);
-
-			if (_chillerType == ChillerType::deltaTemperature)
-			{
-				_targetTemperature = _temperatureService->
-					getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::room) + _setTemperature;
-			}
-			else if (_chillerType == ChillerType::dewPointTemperature)
-			{
-				_targetTemperature = _temperatureService->
-					getDewPointTemperature(Models::Enums::TemperatureSensorTarget::room) + _setTemperature;
-			}
-			_varResistorValue = computePID(coldT, _targetTemperature,
+			_varResistorValue = computePID(coldT, getTargetTemperature(),
 				_kp, _ki, _kd, _dt) + _pidRatio;
 			_chillerLoadTimer = millis();
 
@@ -142,6 +127,36 @@ void Services::ChillerService::manageChillerLoad()
 			setPotentiometerValue(_potentiometerAddress, _varResistorValue);
 		}
 	}
+}
+
+float Services::ChillerService::getTargetTemperature()
+{
+	switch (_chillerType)
+	{
+	case ChillerType::deltaTemperature:
+		return _temperatureService->
+			getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::room) + _setTemperature;
+	case ChillerType::dewPointTemperature:
+		return _temperatureService->
+			getDewPointTemperature(Models::Enums::TemperatureSensorTarget::room) + _setTemperature;
+	default:
+		return _setTemperature;
+	}
+}
+
+// The cold circuit and target temperatures mean nothing while this is false.
+bool Services::ChillerService::areSensorsMeasured()
+{
+	bool isRoomNeeded = _chillerType == ChillerType::deltaTemperature || _chillerType == ChillerType::dewPointTemperature;
+	return _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::coldCircuit) &&
+		(!isRoomNeeded || _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room));
+}
+
+bool Services::ChillerService::isTargetTemperatureReached()
+{
+	return areSensorsMeasured() &&
+		_temperatureService->getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::coldCircuit) <=
+		getTargetTemperature();
 }
 
 int Services::ChillerService::computePID(float _currentT, float _targetT, float _kp, float _ki, float _kd, float _dt)
@@ -190,12 +205,13 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		break;
 
 	case Models::Enums::ChillerState::enabling:
-
+	{
 		digitalWrite(_chillerPsSignalPin, HIGH);
 		digitalWrite(_chillerSignalPin, HIGH);
+		// A press that is being passed on is always finished, whatever the temperature does.
+		bool isPressStarted = _powerSignalTimer != _oldPowerSignalTimer;
 		if (_powerButton->getLastPressMillis() > 0 &&
-			(_temperatureService->getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::coldCircuit) <=
-			_targetTemperature || !_isDelayEnablingPc))
+			(!_isDelayEnablingPc || isPressStarted || isTargetTemperatureReached()))
 		{
 			digitalWrite(_powerSignalPin, HIGH);
 			if (_powerSignalTimer == _oldPowerSignalTimer)
@@ -217,6 +233,7 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 			}
 		}
 		break;
+	}
 
 	case Models::Enums::ChillerState::temperatureMaintaining:
 
