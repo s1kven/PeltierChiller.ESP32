@@ -103,6 +103,68 @@ void responseEnvelope_failure()
 	TEST_ASSERT_EQUAL_STRING(NOT_READY_ERROR, reply["ErrorMessage"]);
 }
 
+// Requirement: Invalid requests
+
+static void assertStateIsNotChanged(const std::string& file)
+{
+	TEST_ASSERT_EQUAL_STRING(file.c_str(), device.getFile().c_str());
+	TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+	assertControlUsesTarget(-4);
+}
+
+void invalidRequests_malformedJson()
+{
+	powerOnWithMainConfiguration();
+	std::string file = device.getFile();
+
+	DynamicJsonDocument reply = device.send("{\"RequestType\":");
+
+	assertReply(reply, 101, false);
+	TEST_ASSERT_TRUE(reply["Data"].isNull());
+	TEST_ASSERT_EQUAL_STRING("IncompleteInput{\"RequestType\":", reply["ErrorMessage"]);
+	assertStateIsNotChanged(file);
+}
+
+// A configuration that did not arrive completely
+void invalidRequests_longMalformedJson()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument configuration = getChangedConfiguration(-8);
+	configuration["RequestType"] = 53;
+	std::string request;
+	serializeJson(configuration, request);
+	request.pop_back();
+	TEST_ASSERT_GREATER_THAN(1000, request.length());
+
+	DynamicJsonDocument reply = device.send(request);
+
+	assertReply(reply, 101, false);
+	TEST_ASSERT_EQUAL_STRING(("IncompleteInput" + request).c_str(), reply["ErrorMessage"]);
+}
+
+void invalidRequests_unknownRequestType()
+{
+	powerOnWithMainConfiguration();
+	std::string file = device.getFile();
+	const char* requests[] = {
+		"{\"RequestType\":99}",
+		"{\"RequestType\":300}",
+		"{\"RequestType\":\"text\"}",
+		"{\"Data\":{\"TargetTemperature\":-8}}",
+		"{}"
+	};
+	for (const char* request : requests)
+	{
+		DynamicJsonDocument reply = device.send(request);
+		assertReply(reply, 101, false);
+		TEST_ASSERT_TRUE(reply["Data"].isNull());
+		const char* message = reply["ErrorMessage"];
+		TEST_ASSERT_NOT_NULL_MESSAGE(message, request);
+		TEST_ASSERT_NOT_NULL_MESSAGE(strstr(message, request), message);
+	}
+	assertStateIsNotChanged(file);
+}
+
 // Requirement: Requests before configuration is ready
 
 void beforeConfigurationIsReady_dependentCommands()
@@ -129,6 +191,18 @@ void beforeConfigurationIsReady_independentRequests()
 	device.powerOnWithoutConfiguration();
 	DynamicJsonDocument configuration = getBaseConfiguration();
 	assertReply(device.send(53, configuration), 53, true);
+}
+
+// Requirement: Startup configuration report
+
+void startupReport_malformedConfiguration()
+{
+	device.powerOnWithoutConfiguration();
+	board.files["/Configuration.json"] = "{\"RequestType\":1,\"Data\":{\"ChillerType\":1,\"TargetTemperature\":";
+	DynamicJsonDocument report = device.readConfigurationFromCard();
+	assertReply(report, 100, false);
+	TEST_ASSERT_EQUAL_STRING("IncompleteInput{\"RequestType\":1,\"Data\":{\"ChillerType\":1,\"TargetTemperature\":",
+		report["ErrorMessage"]);
 }
 
 // Requirement: Periodic status
@@ -348,8 +422,12 @@ int main()
 	RUN_TEST(requestEnvelope_requestWithoutData);
 	RUN_TEST(responseEnvelope_successWithoutData);
 	RUN_TEST(responseEnvelope_failure);
+	RUN_TEST(invalidRequests_malformedJson);
+	RUN_TEST(invalidRequests_longMalformedJson);
+	RUN_TEST(invalidRequests_unknownRequestType);
 	RUN_TEST(beforeConfigurationIsReady_dependentCommands);
 	RUN_TEST(beforeConfigurationIsReady_independentRequests);
+	RUN_TEST(startupReport_malformedConfiguration);
 	RUN_TEST(periodicStatus_temperatureSensors);
 	RUN_TEST(periodicStatus_pwms);
 	RUN_TEST(readSdConfiguration_fileDiffersFromTheRunningConfiguration);

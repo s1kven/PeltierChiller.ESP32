@@ -31,7 +31,7 @@ Communication::Models::Requests::BaseRequest* Services::JsonService::deserialize
 	if (error)
 	{
 		request = new Communication::Models::Requests::ErrorRequest(Communication::Enums::RequestType::errorDeserialization, 
-			content.c_str(), error.c_str());
+			content, error.c_str());
 	}
 	else 
 	{
@@ -76,9 +76,7 @@ Communication::Models::Requests::BaseRequest* Services::JsonService::deserialize
 		return deserializeResetTempConfigurationCommand();
 	case Communication::Enums::RequestType::unknown:
 	default:
-		String emptyString = String();
-		return new Communication::Models::Requests::ErrorRequest(_requestType,
-			request.c_str(), emptyString.c_str());
+		return new Communication::Models::Requests::ErrorRequest(_requestType, request, "");
 	}
 }
 

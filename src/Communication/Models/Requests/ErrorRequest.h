@@ -30,14 +30,14 @@ namespace Communication
 				public Communication::Models::Requests::BaseRequest
 			{
 			private:
-				const char* _payload;
-				const char* _errorMessage;
+				String _payload;
+				String _errorMessage;
 
 			protected:
 				void init() override;
 
 			public:
-				ErrorRequest(Communication::Enums::RequestType requestType, const char* payload, const char* errorMessage);
+				ErrorRequest(Communication::Enums::RequestType requestType, const String& payload, const String& errorMessage);
 				void invoke() override;
 				void clear() override;
 				bool isIndependentToConfig() override;
