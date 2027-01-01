@@ -28,7 +28,7 @@ SCL GPIO 22).
 | State | Both chiller outputs | Next state |
 |---|---|---|
 | off | LOW | starting, when a button press is registered; running, when the PC voltage is above the threshold |
-| starting | HIGH | running, when the press has been passed on to the PC |
+| starting | HIGH | running, when the press has been passed on to the PC or when the PC was turned on in another way; off, when the start is cancelled |
 | running | HIGH | stopping, when a button press is registered; off, when the PC voltage is below the threshold |
 | stopping | HIGH | off, when the PC voltage is below the threshold |
 
