@@ -27,11 +27,23 @@ Communication::Models::Responses::Response* Services::ConfigurationService::read
 	}
 	else if (configurationRequest != nullptr)
 	{
-		clearConfiguration(_currentConfiguration);
-		_currentConfiguration = static_cast<Communication::Models::Configurations::Configuration*>(configurationRequest->getConfiguration());
+		Communication::Models::Configurations::Configuration* newConfiguration =
+			static_cast<Communication::Models::Configurations::Configuration*>(configurationRequest->getConfiguration());
 		configurationRequest->clear();
 		delete configurationRequest;
-		return validateConfiguration(_currentConfiguration, content);
+
+		Communication::Models::Responses::Response* response = validateConfiguration(newConfiguration, content);
+		if (!response->getSuccess() && _isMainConfigInit)
+		{
+			// Keep the main configuration in use. At startup there is none yet, and the rejected
+			// one is stored, because currentConfiguration cannot handle a missing one (bug #17).
+			newConfiguration->clear();
+			delete newConfiguration;
+			return response;
+		}
+		clearConfiguration(_currentConfiguration);
+		_currentConfiguration = newConfiguration;
+		return response;
 	}
 	return new Communication::Models::Responses::Response(Communication::Enums::ResponseType::errorConfiguration, "");
 }
