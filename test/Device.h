@@ -17,8 +17,6 @@ private:
 
 	void createServices();
 	void deleteServices();
-	void clearPidValues();
-	void setDefaultInputs();
 
 	DynamicJsonDocument readReply(const std::string& reply);
 

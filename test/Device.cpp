@@ -70,32 +70,13 @@ void Device::deleteServices()
 	_configurationService = nullptr;
 }
 
-// ChillerService::computePID keeps the integral and the previous error in static variables, so
-// they survive a new start. Two calculations with an integral limit of 0 and no error clear
-// them. Remove this when bug #11 is fixed.
-void Device::clearPidValues()
-{
-	DynamicJsonDocument configuration = getBaseConfiguration();
-	configuration["Data"]["ChillerSettings"]["MinIntegral"] = 0;
-	configuration["Data"]["ChillerSettings"]["MaxIntegral"] = 0;
-	powerOn(configuration);
-	run(12000);
-}
-
-void Device::setDefaultInputs()
+void Device::reset()
 {
 	board = SimulatedBoard();
 	setRoomTemperature(25);
 	board.setDs18b20(COLD_SENSOR, 21);
 	board.setDs18b20(HOT_SENSOR, 29);
 	setPcVoltage(0);
-}
-
-void Device::reset()
-{
-	setDefaultInputs();
-	clearPidValues();
-	setDefaultInputs();
 }
 
 void Device::powerOnWithoutConfiguration()
