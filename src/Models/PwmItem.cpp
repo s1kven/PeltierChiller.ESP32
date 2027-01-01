@@ -10,6 +10,7 @@ Models::PwmItem::PwmItem(uint8_t tachoPin, uint8_t pwmPin, String name, int8_t s
 	_values = values;
 	_controlType = controlType;
 	_updatePwmDelay = updatePwmDelay;
+	_rpmTimer = millis();
 	init();
 	Communication::Abstractions::BaseSerializableObject::setJsonSize(
 		_payloadSize + JSON_STRING_SIZE(_name.length()));
@@ -47,7 +48,14 @@ Models::Enums::PwmType Models::PwmItem::getControlType()
 
 uint16_t Models::PwmItem::getRpm()
 {
-	float errorCorrection = ((float)_updatePwmDelay / (float)(millis() - _rpmTimer));
+	uint32_t elapsedTime = millis() - _rpmTimer;
+	// The speed is not known yet. The counted edges are used in the next report.
+	if (elapsedTime == 0)
+	{
+		return 0;
+	}
+
+	float errorCorrection = ((float)_updatePwmDelay / (float)elapsedTime);
 	float multiplier = 30.0 * (1000.0 / (float)_updatePwmDelay);
 	_rpm = _count * multiplier * errorCorrection;
 	_count = 0;
