@@ -69,7 +69,7 @@ Do 19-23 one after another, without a new start.
 | 20 | Send `{"RequestType":` | `ResponseType` 101 with `Success` false. Status messages continue | serial-protocol: Invalid requests |
 | 21 | Send `requests/CoolFirst.json` | `ResponseType` 53 with `Success` true. Status messages continue with the same sensors | serial-protocol: Apply a temporary configuration |
 | 22 | Send `{"RequestType":54}` | `ResponseType` 54 with `Success` true | serial-protocol: Return to the main configuration |
-| 23 | Send `requests/CoolFirst.json` with `RequestType` 52 and `TargetTemperature` -8 | `ResponseType` 52 with `Success` true, and type 21 returns -8 | serial-protocol: Update and apply the stored configuration |
+| 23 | Send `requests/CoolFirst.json` with `RequestType` 52 and `TargetTemperature` -8 | `ResponseType` 52 with `Success` false and "Failed write configuration to SD.", because of a [limit of the simulated card](../CONTRIBUTING.md#limits-of-the-simulated-card). On a real board `Success` is true, and type 21 returns -8 | serial-protocol: Update and apply the stored configuration |
 | 24 | Start the simulation again and send `{"RequestType":21}` | `TargetTemperature` is -4 again | simulation: Same start every time |
 | 25 | Send `{"RequestType":50}` | The device restarts and sends `ResponseType` 100 | serial-protocol: Soft reset |
 
@@ -77,4 +77,4 @@ Do 19-23 one after another, without a new start.
 
 | # | Steps | Expected | Spec |
 |---|---|---|---|
-| 26 | Run for more than 40 s, stop, and open the card files | One file in `Logs`, named with the UTC time of the start. The first 512 bytes can be empty | logging: Log file at startup |
+| 26 | Run for more than 40 s, stop, and open the card files | One file in `Logs`, named with the UTC time of the start. The first 512 bytes are empty, because of the same limit as in 23 | logging: Log file at startup |

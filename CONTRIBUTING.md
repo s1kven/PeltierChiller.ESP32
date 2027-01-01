@@ -78,6 +78,8 @@ The simulation cannot prove everything. These still need a real board:
 - The accuracy of analog values. Set to 25 °C, the NTC shows about 22 °C, because the firmware
   corrects its value for the ADC of a real ESP32. The PC voltage is read about 1 V too high.
 - Problems that appear only after hours or days.
+- Saving a configuration, and the beginning of a log file. See
+  [Limits of the simulated card](#limits-of-the-simulated-card).
 
 ### Setup
 
@@ -143,7 +145,20 @@ Do not commit these changes to `wokwi.toml`. Git ignores `simulation/sdcard-out`
 
 The firmware creates the log file only after `Wifi.ReconnectionTimeout`, which is 30 simulated
 seconds. That is too long for the free plan of `wokwi-cli`, so use a copy of the card folder with
-a lower value. The first 512 bytes of the log file were empty in our test.
+a lower value.
+
+### Limits of the simulated card
+
+Two things fail in the simulator but work on a real board:
+
+- Saving a configuration. The device returns `Success` false with "Failed write configuration to SD."
+- The beginning of a log file. The first 512 bytes are empty.
+
+In both cases the firmware writes more than 1024 bytes at once, and the SdFat library then uses the
+SD command for several blocks (CMD25). We assume that the simulated card does not accept it. This was
+not checked in Wokwi, but a card emulated without this command showed the same two failures.
+
+Check changes to saving configurations or writing logs on a real board.
 
 ### Test scenarios
 
