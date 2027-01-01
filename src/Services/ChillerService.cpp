@@ -108,25 +108,41 @@ void Services::ChillerService::manageChillerLoad()
 		{
 			setPotentiometerValue(_potentiometerAddress, _maxPotentiometerValue);
 		}
-		else
+		else if (areSensorsMeasured())
 		{
 			float coldT = _temperatureService->getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::coldCircuit);
-			_varResistorValue = computePID(coldT, getTargetTemperature(),
-				_kp, _ki, _kd, _dt) + _pidRatio;
+			setChillerLoad(computePID(coldT, getTargetTemperature(),
+				_kp, _ki, _kd, _dt) + _pidRatio);
 			_chillerLoadTimer = millis();
-
-			if (_varResistorValue > _maxPotentiometerValue)
-			{
-				_varResistorValue = _maxPotentiometerValue;
-			}
-			else if (_varResistorValue < _minPotentiometerValue)
-			{
-				_varResistorValue = _minPotentiometerValue;
-			}
-			_chillerLoadPercentage = ((float)_varResistorValue / (float)_maxPotentiometerValue) * 100.0;
-			setPotentiometerValue(_potentiometerAddress, _varResistorValue);
+			_isWaitingForSensors = false;
+		}
+		else if (!_isWaitingForSensors)
+		{
+			_isWaitingForSensors = true;
+			_sensorsWaitTimer = millis();
+		}
+		else if (millis() - _sensorsWaitTimer >= _computePidDelay)
+		{
+			// Without control, too much cooling can cause condensation.
+			setChillerLoad(_minPotentiometerValue);
+			_sensorsWaitTimer = millis();
 		}
 	}
+}
+
+void Services::ChillerService::setChillerLoad(int16_t varResistorValue)
+{
+	_varResistorValue = varResistorValue;
+	if (_varResistorValue > _maxPotentiometerValue)
+	{
+		_varResistorValue = _maxPotentiometerValue;
+	}
+	else if (_varResistorValue < _minPotentiometerValue)
+	{
+		_varResistorValue = _minPotentiometerValue;
+	}
+	_chillerLoadPercentage = ((float)_varResistorValue / (float)_maxPotentiometerValue) * 100.0;
+	setPotentiometerValue(_potentiometerAddress, _varResistorValue);
 }
 
 float Services::ChillerService::getTargetTemperature()
@@ -148,8 +164,10 @@ float Services::ChillerService::getTargetTemperature()
 bool Services::ChillerService::areSensorsMeasured()
 {
 	bool isRoomNeeded = _chillerType == ChillerType::deltaTemperature || _chillerType == ChillerType::dewPointTemperature;
+	// There is no dew point when the humidity reading failed and is 0.
 	return _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::coldCircuit) &&
-		(!isRoomNeeded || _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room));
+		(!isRoomNeeded || _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room)) &&
+		!isnan(getTargetTemperature());
 }
 
 bool Services::ChillerService::isTargetTemperatureReached()
@@ -162,20 +180,18 @@ bool Services::ChillerService::isTargetTemperatureReached()
 int Services::ChillerService::computePID(float _currentT, float _targetT, float _kp, float _ki, float _kd, float _dt)
 {
 	float errT = _targetT - _currentT;
-	static float integral = 0;
-	static float prevErr = 0;
-	integral += errT * _dt;
-	if (integral > _maxIntegral)
+	_integral += errT * _dt;
+	if (_integral > _maxIntegral)
 	{
-		integral = _maxIntegral;
+		_integral = _maxIntegral;
 	}
-	else if (integral < _minIntegral)
+	else if (_integral < _minIntegral)
 	{
-		integral = _minIntegral;
+		_integral = _minIntegral;
 	}
-	float D = (errT - prevErr) / _dt;
-	prevErr = errT;
-	return (errT * _kp + integral * _ki + D * _kd);
+	float D = (errT - _prevErr) / _dt;
+	_prevErr = errT;
+	return (errT * _kp + _integral * _ki + D * _kd);
 }
 
 void Services::ChillerService::handleChillerState(float pcVoltage)

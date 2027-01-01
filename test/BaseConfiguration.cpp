@@ -87,3 +87,21 @@ DynamicJsonDocument getBaseConfiguration()
 	deserializeJson(configuration, BASE_CONFIGURATION);
 	return configuration;
 }
+
+void addNtc(DynamicJsonDocument& configuration, uint8_t pin, uint8_t target, const char* name)
+{
+	JsonObject sensorTypes = configuration["Data"]["TemperatureSensors"];
+	if (!sensorTypes.containsKey("NTC"))
+	{
+		sensorTypes["NTC"]["AdcResolution"] = 12;
+	}
+	JsonObject item = sensorTypes["NTC"]["Items"].createNestedObject();
+	item["Address"] = pin;
+	item["Name"] = name;
+	item["Target"] = target;
+	item["Resistance"] = 10000;
+	item["ResistanceNTC"] = 10000;
+	item["BCoefficient"] = 3950;
+	item["BaseTemperature"] = 25;
+	item["SupplyVoltage"] = 3.3;
+}

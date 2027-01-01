@@ -3,6 +3,7 @@
 Services::PwmService::PwmService(uint32_t updatePwmDelay, Communication::Models::Configurations::PwmsConfiguration* configuration)
 {
 	_updatePwmDelay = updatePwmDelay;
+	_measurementTimer = millis();
 	_configuration = configuration;
 	_pwmItems = new LinkedList<Models::PwmItem*>();
 	initConfiguration();
@@ -10,7 +11,7 @@ Services::PwmService::PwmService(uint32_t updatePwmDelay, Communication::Models:
 
 void Services::PwmService::handlePwms(uint8_t currentChillerLoad)
 {
-	float hotToRoomDeltaT = getCurrentHotToRoomDeltaT();
+	updateHotToRoomDeltaT();
 	for (uint8_t i = 0; i < _pwmItems->size(); i++)
 	{
 		Models::PwmItem* currentItem = _pwmItems->get(i);
@@ -20,7 +21,7 @@ void Services::PwmService::handlePwms(uint8_t currentChillerLoad)
 		}
 		else
 		{
-			analogWrite(currentItem->getPwmPin(), getCurrentPwmValue(currentItem, hotToRoomDeltaT));
+			analogWrite(currentItem->getPwmPin(), getCurrentPwmValue(currentItem, _hotToRoomDeltaT));
 		}
 	}
 }
@@ -69,6 +70,23 @@ void Services::PwmService::initConfiguration()
 			currentItemConfiguration->getPwmType(),
 			_updatePwmDelay);
 		_pwmItems->add(currentItem);
+	}
+}
+
+void Services::PwmService::updateHotToRoomDeltaT()
+{
+	float deltaT = getCurrentHotToRoomDeltaT();
+	bool areSensorsMeasured = _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::hotCircuit) &&
+		_temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room);
+	// It is not a number when there is no sensor for the hot circuit or the room. There is nothing to wait for then.
+	if (areSensorsMeasured || isnan(deltaT))
+	{
+		_hotToRoomDeltaT = deltaT;
+		_measurementTimer = millis();
+	}
+	else if (millis() - _measurementTimer >= _maxTimeWithoutMeasurement)
+	{
+		_hotToRoomDeltaT = NAN;
 	}
 }
 

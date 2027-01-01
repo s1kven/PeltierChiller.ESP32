@@ -161,9 +161,8 @@ bool Services::TemperatureService::isMeasured(Models::Enums::TemperatureSensorTa
 
 bool Services::TemperatureService::isSensorMeasured(Models::TemperatureSensors::BaseSensor* sensor)
 {
-	// The sensors cannot measure anything outside this range. A DS18B20 that is not connected returns
-	// -127, and an NTC with a short circuit about -273. An NTC with a broken wire is not recognised:
-	// it looks like a low temperature.
+	// The sensors cannot measure anything outside this range. A DS18B20 that is not connected and an
+	// NTC with a broken or short-circuited wire return -127.
 	float temperature = sensor->getTemperature();
 	if (!_areSensorsRead || !(temperature >= -55 && temperature <= 125))
 	{

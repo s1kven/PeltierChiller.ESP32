@@ -15,6 +15,11 @@ namespace Models
 		private:
 			const float _zeroCbyK = 273.15f;
 
+			// A broken wire gives 4095. The margin is for noise. A short circuit gives 0.
+			const uint16_t _brokenWireAdcValue = 4080;
+			// The same as a DS18B20 that is not connected
+			const float _temperatureWithoutMeasurement = -127;
+
 			uint8_t _sensorAddress;
 			uint32_t _resistance;
 			uint16_t _bCoefficient;

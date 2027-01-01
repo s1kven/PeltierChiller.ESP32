@@ -349,8 +349,18 @@ void startPc_sensorsAreRequestedInTheFirstSecond()
 
 // A sensor that is not connected or has a short circuit is never measured.
 
-static const uint8_t NTC_PIN = 34;
 static const Ds18b20Address SECOND_COLD_SENSOR = {{ 40, 5, 5, 5, 5, 5, 5, 100 }};
+
+static void addSecondColdSensor(DynamicJsonDocument& configuration)
+{
+	JsonObject second = configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].createNestedObject();
+	for (uint8_t value : SECOND_COLD_SENSOR)
+	{
+		second["Address"].add(value);
+	}
+	second["Name"] = "Second cold";
+	second["Target"] = 3;
+}
 
 static void assertPcDoesNotStart(DynamicJsonDocument& configuration)
 {
@@ -376,13 +386,7 @@ void startPc_oneOfTwoColdSensorsIsNotConnected()
 	board.setDs18b20(COLD_SENSOR, 25);
 	board.setDs18b20(SECOND_COLD_SENSOR, -127);
 	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
-	JsonObject second = configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].createNestedObject();
-	for (uint8_t value : SECOND_COLD_SENSOR)
-	{
-		second["Address"].add(value);
-	}
-	second["Name"] = "Second cold";
-	second["Target"] = 3;
+	addSecondColdSensor(configuration);
 	assertPcDoesNotStart(configuration);
 }
 
@@ -396,24 +400,41 @@ void startPc_coldBme280IsNotConnected()
 	assertPcDoesNotStart(configuration);
 }
 
-void startPc_coldNtcHasAShortCircuit()
-{
-	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
-	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
-	JsonObject ntc = configuration["Data"]["TemperatureSensors"].createNestedObject("NTC");
-	ntc["AdcResolution"] = 12;
-	JsonObject item = ntc.createNestedArray("Items").createNestedObject();
-	item["Address"] = NTC_PIN;
-	item["Name"] = "Cold";
-	item["Target"] = 3;
-	item["Resistance"] = 10000;
-	item["ResistanceNTC"] = 10000;
-	item["BCoefficient"] = 3950;
-	item["BaseTemperature"] = 25;
-	item["SupplyVoltage"] = 3.3;
+static const uint8_t ROOM = 1;
+static const uint8_t COLD_CIRCUIT = 3;
 
-	board.setAnalog(NTC_PIN, 0);
-	assertPcDoesNotStart(configuration);
+// One NTC measures the target instead of the other sensors.
+static void replaceSensorsWithNtc(DynamicJsonDocument& configuration, uint8_t target)
+{
+	JsonObject sensorTypes = configuration["Data"]["TemperatureSensors"];
+	if (target == ROOM)
+	{
+		sensorTypes["BME280"]["Items"].clear();
+	}
+	sensorTypes["DS18B20"]["Items"].remove(target == ROOM ? 0 : 1);
+	addNtc(configuration, NTC_PIN, target, "NTC");
+}
+
+void startPc_coldNtcHasNoMeasurement()
+{
+	for (uint16_t adcValue : { NTC_BROKEN_WIRE, uint16_t(NTC_LOWEST_TEMPERATURE + 1), NTC_SHORT_CIRCUIT })
+	{
+		device.reset();
+		board.setAnalog(NTC_PIN, adcValue);
+		DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+		replaceSensorsWithNtc(configuration, COLD_CIRCUIT);
+		assertPcDoesNotStart(configuration);
+	}
+}
+
+void startPc_coldNtcAtItsLowestTemperature()
+{
+	board.setAnalog(NTC_PIN, NTC_LOWEST_TEMPERATURE);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	replaceSensorsWithNtc(configuration, COLD_CIRCUIT);
+	device.powerOn(configuration);
+	device.pressPowerButton(200);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
 }
 
 // Requirement: Power button while the PC is on
@@ -558,6 +579,360 @@ void coolingPowerControl_derivative()
 	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
 }
 
+// Requirement: Start of the cooling power control
+
+static const uint8_t UPDATE_AND_APPLY_CONFIGURATION = 52;
+static const uint8_t UPDATE_TEMP_CONFIGURATION = 53;
+static const uint8_t RESET_TEMP_CONFIGURATION = 54;
+
+// Switches the device on with the PC running and waits for the first calculations.
+static void powerOnWithRunningPc(DynamicJsonDocument& configuration)
+{
+	device.powerOn(configuration);
+	device.setPcVoltage(12);
+	device.run(20000);
+}
+
+// Checks the potentiometer after every round of the control, so no written value is missed.
+static void assertValueStays(int value, uint32_t milliseconds)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		TEST_ASSERT_EQUAL(value, device.getPotentiometerValue());
+		device.run(10);
+	}
+	TEST_ASSERT_EQUAL(value, device.getPotentiometerValue());
+}
+
+// Checks that the potentiometer changes from the first value to the second without any other value,
+// and returns after how many milliseconds.
+static uint32_t measureChange(int from, int to)
+{
+	uint32_t time = 0;
+	while (device.getPotentiometerValue() != to)
+	{
+		TEST_ASSERT_EQUAL(from, device.getPotentiometerValue());
+		TEST_ASSERT_LESS_THAN_MESSAGE(60000, time, "The potentiometer value did not change");
+		device.run(10);
+		time += 10;
+	}
+	return time;
+}
+
+void startOfCoolingPowerControl_deviceIsSwitchedOn()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["ChillerSettings"]["ComputePidDelay"] = 5000;
+	device.powerOn(configuration);
+	device.setPcVoltage(12);
+
+	device.run(4990);
+	TEST_ASSERT_EQUAL(0, board.i2cMessages.size());
+	device.run(10);
+	TEST_ASSERT_EQUAL(1, board.i2cMessages.size());
+	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
+}
+
+void startOfCoolingPowerControl_configurationIsAppliedAtTheTarget()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	powerOnWithRunningPc(configuration);
+
+	for (uint8_t requestType : { UPDATE_TEMP_CONFIGURATION, RESET_TEMP_CONFIGURATION, UPDATE_AND_APPLY_CONFIGURATION })
+	{
+		TEST_ASSERT_TRUE(device.send(requestType, configuration)["Success"]);
+		uint32_t writesBefore = board.i2cMessages.size();
+		assertValueStays(45, 100);
+		TEST_ASSERT_EQUAL_MESSAGE(writesBefore + 1, board.i2cMessages.size(), "The first calculation is not at once");
+		assertValueStays(45, 23000);
+	}
+}
+
+void startOfCoolingPowerControl_oldValuesAreNotUsed()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	powerOnWithRunningPc(configuration);
+	board.setDs18b20(COLD_SENSOR, 23);
+	device.run(120000);
+	board.setDs18b20(COLD_SENSOR, 21);
+	device.run(20000);
+	// The integral is -450, and Ki is -0.1.
+	TEST_ASSERT_EQUAL(45 + 45, device.getPotentiometerValue());
+
+	device.send(UPDATE_TEMP_CONFIGURATION, configuration);
+
+	measureChange(90, 45);
+	assertValueStays(45, 20000);
+}
+
+// Requirement: Measurements for the cooling power
+
+static void setRoomBme280(float temperature, float humidity, float pressure)
+{
+	board.setBme280(BME280_ADDRESS, temperature, humidity, pressure);
+}
+
+void measurements_roomSensorIsNotNeeded()
+{
+	DynamicJsonDocument configuration = getFixedTemperatureConfiguration();
+	powerOnWithRunningPc(configuration);
+
+	board.setDs18b20(ROOM_SENSOR, -127);
+	setRoomBme280(0, 0, 0);
+	assertValueStays(45, 30000);
+
+	board.setDs18b20(COLD_SENSOR, 25);
+	device.run(10000);
+	TEST_ASSERT_EQUAL(130, device.getPotentiometerValue());
+}
+
+void measurements_humidityIsNotNeeded()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["ChillerType"] = 2;
+	powerOnWithRunningPc(configuration);
+
+	setRoomBme280(25, 0, 101325);
+	assertValueStays(45, 30000);
+}
+
+void measurements_oneOfTwoColdSensorsIsNotConnected()
+{
+	board.setDs18b20(SECOND_COLD_SENSOR, 21);
+	DynamicJsonDocument configuration = getFixedTemperatureConfiguration();
+	addSecondColdSensor(configuration);
+	powerOnWithRunningPc(configuration);
+
+	// The other one is much too warm.
+	board.setDs18b20(SECOND_COLD_SENSOR, -127);
+	board.setDs18b20(COLD_SENSOR, 200);
+	measureChange(45, 10);
+	assertValueStays(10, 30000);
+}
+
+// The average of the two sensors would be a normal temperature.
+void measurements_temperatureIsOutsideTheRange()
+{
+	board.setDs18b20(SECOND_COLD_SENSOR, 21);
+	DynamicJsonDocument configuration = getFixedTemperatureConfiguration();
+	addSecondColdSensor(configuration);
+	powerOnWithRunningPc(configuration);
+
+	board.setDs18b20(SECOND_COLD_SENSOR, 126);
+	board.setDs18b20(COLD_SENSOR, -84);
+	measureChange(45, 10);
+	assertValueStays(10, 30000);
+}
+
+void measurements_ds18b20ReportsItsStartValue()
+{
+	DynamicJsonDocument configuration = getFixedTemperatureConfiguration();
+	powerOnWithRunningPc(configuration);
+
+	board.setDs18b20(COLD_SENSOR, 85);
+	measureChange(45, 10);
+	assertValueStays(10, 30000);
+}
+
+// The NTC and the target temperature are at 25 °C, and the potentiometer value is 45.
+static DynamicJsonDocument getNtcConfiguration(uint8_t target)
+{
+	board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	if (target == COLD_CIRCUIT)
+	{
+		configuration["Data"]["ChillerType"] = 1;
+		configuration["Data"]["TargetTemperature"] = 25;
+	}
+	replaceSensorsWithNtc(configuration, target);
+	return configuration;
+}
+
+// Without a measurement the value would be 10.
+void measurements_ntcAtTheEndsOfItsRange()
+{
+	DynamicJsonDocument configuration = getNtcConfiguration(COLD_CIRCUIT);
+	powerOnWithRunningPc(configuration);
+	board.setAnalog(NTC_PIN, NTC_HIGHEST_TEMPERATURE);
+	measureChange(45, 130);
+	assertValueStays(130, 30000);
+
+	device.reset();
+	configuration = getNtcConfiguration(ROOM);
+	powerOnWithRunningPc(configuration);
+	// The target temperature becomes -43.7 °C.
+	board.setAnalog(NTC_PIN, NTC_LOWEST_TEMPERATURE);
+	measureChange(45, 130);
+	assertValueStays(130, 30000);
+}
+
+// Requirement: Cooling power without a measurement
+// The DS18B20 of the simulated board shows a change at the second reading, after up to 4 seconds.
+
+static const uint32_t READING_TIME = 4000;
+static const uint32_t COMPUTE_PID_DELAY = 5000;
+
+// A cold circuit sensor that the device has not used before, 1 °C too warm
+void withoutMeasurement_sensorIsNotMeasuredYet()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	powerOnWithRunningPc(configuration);
+
+	board.setDs18b20(SECOND_COLD_SENSOR, 22);
+	for (size_t i = 0; i < SECOND_COLD_SENSOR.size(); i++)
+	{
+		configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"][1]["Address"][i] = SECOND_COLD_SENSOR[i];
+	}
+	device.send(UPDATE_TEMP_CONFIGURATION, configuration);
+
+	// The first reading returns 85 °C, the second one 22 °C after 2000 ms. The error is -1 and the
+	// integral -20: 50 + 2 + 5 + 45 = 102
+	TEST_ASSERT_UINT32_WITHIN(20, 2010, measureChange(45, 102));
+}
+
+void withoutMeasurement_sensorIsNotMeasuredYetAfterPowerOn()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 4000;
+	device.powerOn(configuration);
+	device.setPcVoltage(12);
+
+	// The second reading is after 8000 ms.
+	device.run(8000);
+	TEST_ASSERT_EQUAL(0, board.i2cMessages.size());
+	device.run(10);
+	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
+}
+
+// The readings are every 2 seconds and the calculations every 5 seconds, so 10 seconds contain
+// every combination of both.
+void withoutMeasurement_oneReadingFails()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	powerOnWithRunningPc(configuration);
+
+	for (int i = 0; i < 20; i++)
+	{
+		board.setDs18b20(COLD_SENSOR, -127);
+		assertValueStays(45, 2000);
+		board.setDs18b20(COLD_SENSOR, 21);
+		assertValueStays(45, 8500);
+	}
+}
+
+struct LostSensorCase
+{
+	const char* name;
+	uint8_t chillerType;
+	float targetTemperature;
+	float coldTemperature;
+	void (*disconnect)();
+};
+
+static const LostSensorCase LOST_SENSOR_CASES[] = {
+	{ "Cold circuit, ChillerType 1", 1, 21, 21, []() { board.setDs18b20(COLD_SENSOR, -127); } },
+	{ "Cold circuit, ChillerType 2", 2, -4, 21, []() { board.setDs18b20(COLD_SENSOR, -127); } },
+	{ "Room DS18B20, ChillerType 2", 2, -4, 21, []() { board.setDs18b20(ROOM_SENSOR, -127); } },
+	{ "Room BME280, ChillerType 2", 2, -4, 21, []() { setRoomBme280(0, 0, 0); } },
+	{ "Room DS18B20, ChillerType 3", 3, 2, 16, []() { board.setDs18b20(ROOM_SENSOR, -127); } },
+	{ "Room BME280, ChillerType 3", 3, 2, 16, []() { setRoomBme280(0, 0, 0); } },
+	// Only one of the values cannot be read. There is no dew point without the humidity.
+	{ "Room humidity, ChillerType 3", 3, 2, 16, []() { setRoomBme280(25, 0, 101325); } }
+};
+
+static void connectSensors(const LostSensorCase& item)
+{
+	board.setDs18b20(COLD_SENSOR, item.coldTemperature);
+	board.setDs18b20(ROOM_SENSOR, 25);
+	// A dew point of 14 °C
+	setRoomBme280(25, 50.51, 101325);
+}
+
+void withoutMeasurement_sensorIsLostAndConnectedAgain()
+{
+	for (const LostSensorCase& item : LOST_SENSOR_CASES)
+	{
+		device.reset();
+		connectSensors(item);
+		DynamicJsonDocument configuration = getBaseConfiguration();
+		configuration["Data"]["ChillerType"] = item.chillerType;
+		configuration["Data"]["TargetTemperature"] = item.targetTemperature;
+		powerOnWithRunningPc(configuration);
+
+		item.disconnect();
+		TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(READING_TIME + 2 * COMPUTE_PID_DELAY, measureChange(45, 10), item.name);
+		uint32_t writesBefore = board.i2cMessages.size();
+		assertValueStays(10, 60000);
+		TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(12, board.i2cMessages.size() - writesBefore, item.name);
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), item.name);
+
+		connectSensors(item);
+		TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(READING_TIME + 10, measureChange(10, 45), item.name);
+		assertValueStays(45, 30000);
+	}
+}
+
+static const uint16_t NTC_WITHOUT_MEASUREMENT[] = { NTC_BROKEN_WIRE, NTC_LOWEST_TEMPERATURE + 1, NTC_SHORT_CIRCUIT };
+
+void withoutMeasurement_ntcIsLostAndConnectedAgain()
+{
+	for (uint8_t target : { COLD_CIRCUIT, ROOM })
+	{
+		for (uint16_t adcValue : NTC_WITHOUT_MEASUREMENT)
+		{
+			device.reset();
+			DynamicJsonDocument configuration = getNtcConfiguration(target);
+			powerOnWithRunningPc(configuration);
+
+			board.setAnalog(NTC_PIN, adcValue);
+			TEST_ASSERT_LESS_OR_EQUAL(READING_TIME + 2 * COMPUTE_PID_DELAY, measureChange(45, 10));
+			assertValueStays(10, 60000);
+			TEST_ASSERT_TRUE(device.isChillerOn());
+
+			board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+			TEST_ASSERT_LESS_OR_EQUAL(READING_TIME + 10, measureChange(10, 45));
+			assertValueStays(45, 30000);
+		}
+	}
+}
+
+void withoutMeasurement_oneReadingOfAnNtcFails()
+{
+	for (uint8_t target : { COLD_CIRCUIT, ROOM })
+	{
+		for (uint16_t adcValue : NTC_WITHOUT_MEASUREMENT)
+		{
+			device.reset();
+			DynamicJsonDocument configuration = getNtcConfiguration(target);
+			powerOnWithRunningPc(configuration);
+			for (int i = 0; i < 20; i++)
+			{
+				board.setAnalog(NTC_PIN, adcValue);
+				assertValueStays(45, 2000);
+				board.setAnalog(NTC_PIN, NTC_AT_25_DEGREES);
+				assertValueStays(45, 8500);
+			}
+		}
+	}
+}
+
+void withoutMeasurement_integralIsKept()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	powerOnWithRunningPc(configuration);
+	board.setDs18b20(COLD_SENSOR, 23);
+	device.run(120000);
+	board.setDs18b20(COLD_SENSOR, 21);
+	device.run(20000);
+	TEST_ASSERT_EQUAL(45 + 45, device.getPotentiometerValue());
+
+	board.setDs18b20(COLD_SENSOR, -127);
+	measureChange(90, 10);
+	board.setDs18b20(COLD_SENSOR, 21);
+	measureChange(10, 90);
+	assertValueStays(90, 20000);
+}
+
 // Requirement: Potentiometer limits
 // getPotentiometerValue() also checks the I2C address, the register and the number of bytes.
 
@@ -616,6 +991,47 @@ void chillerLoad_withoutFraction()
 	TEST_ASSERT_FALSE(isChillerLoadAbove(74, -52));
 }
 
+static bool isFanAtFullSpeedDuring(uint32_t milliseconds)
+{
+	for (uint32_t time = 0; time < milliseconds; time += 10)
+	{
+		device.run(10);
+		if (board.getPwm(FAN_PWM_PIN) == 255)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void chillerLoad_configurationIsAppliedAtTheTarget()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = 60;
+	powerOnWithRunningPc(configuration);
+
+	device.send(UPDATE_TEMP_CONFIGURATION, configuration);
+	TEST_ASSERT_FALSE(isFanAtFullSpeedDuring(20000));
+	device.send(RESET_TEMP_CONFIGURATION);
+	TEST_ASSERT_FALSE(isFanAtFullSpeedDuring(20000));
+}
+
+void chillerLoad_measurementIsMissing()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = 60;
+	powerOnWithRunningPc(configuration);
+	board.setDs18b20(COLD_SENSOR, 23);
+	device.run(20000);
+	TEST_ASSERT_EQUAL(130, device.getPotentiometerValue());
+	TEST_ASSERT_EQUAL(255, board.getPwm(FAN_PWM_PIN));
+
+	board.setDs18b20(COLD_SENSOR, -127);
+	device.run(READING_TIME + 2 * COMPUTE_PID_DELAY + 1000);
+	TEST_ASSERT_EQUAL(10, device.getPotentiometerValue());
+	TEST_ASSERT_FALSE(isFanAtFullSpeedDuring(10000));
+}
+
 int main()
 {
 	UNITY_BEGIN();
@@ -638,7 +1054,8 @@ int main()
 	RUN_TEST(startPc_coldDs18b20IsNotConnected);
 	RUN_TEST(startPc_oneOfTwoColdSensorsIsNotConnected);
 	RUN_TEST(startPc_coldBme280IsNotConnected);
-	RUN_TEST(startPc_coldNtcHasAShortCircuit);
+	RUN_TEST(startPc_coldNtcHasNoMeasurement);
+	RUN_TEST(startPc_coldNtcAtItsLowestTemperature);
 	RUN_TEST(powerButtonWhilePcIsOn_pcShutsDown);
 	RUN_TEST(powerButtonWhilePcIsOn_pcIgnoresThePress);
 	RUN_TEST(targetTemperature_fixed);
@@ -648,9 +1065,27 @@ int main()
 	RUN_TEST(coolingPowerControl_everyComputePidDelay);
 	RUN_TEST(coolingPowerControl_integralIsLimited);
 	RUN_TEST(coolingPowerControl_derivative);
+	RUN_TEST(startOfCoolingPowerControl_deviceIsSwitchedOn);
+	RUN_TEST(startOfCoolingPowerControl_configurationIsAppliedAtTheTarget);
+	RUN_TEST(startOfCoolingPowerControl_oldValuesAreNotUsed);
+	RUN_TEST(measurements_roomSensorIsNotNeeded);
+	RUN_TEST(measurements_humidityIsNotNeeded);
+	RUN_TEST(measurements_oneOfTwoColdSensorsIsNotConnected);
+	RUN_TEST(measurements_temperatureIsOutsideTheRange);
+	RUN_TEST(measurements_ds18b20ReportsItsStartValue);
+	RUN_TEST(measurements_ntcAtTheEndsOfItsRange);
+	RUN_TEST(withoutMeasurement_sensorIsNotMeasuredYet);
+	RUN_TEST(withoutMeasurement_sensorIsNotMeasuredYetAfterPowerOn);
+	RUN_TEST(withoutMeasurement_oneReadingFails);
+	RUN_TEST(withoutMeasurement_sensorIsLostAndConnectedAgain);
+	RUN_TEST(withoutMeasurement_ntcIsLostAndConnectedAgain);
+	RUN_TEST(withoutMeasurement_oneReadingOfAnNtcFails);
+	RUN_TEST(withoutMeasurement_integralIsKept);
 	RUN_TEST(potentiometerLimits_valueIsTooHigh);
 	RUN_TEST(potentiometerLimits_valueIsTooLow);
 	RUN_TEST(chillerLoad_halfLoad);
 	RUN_TEST(chillerLoad_withoutFraction);
+	RUN_TEST(chillerLoad_configurationIsAppliedAtTheTarget);
+	RUN_TEST(chillerLoad_measurementIsMissing);
 	return UNITY_END();
 }
