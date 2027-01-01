@@ -2,11 +2,18 @@
 
 #include <Arduino.h>
 #include <unity.h>
+#include <vector>
 #include "Device.h"
 #include "JsonComparison.h"
+#include "Services/ConfigurationService.h"
+
+extern Services::ConfigurationService* _configurationService;
 
 static const char* NOT_READY_ERROR =
 	"The request could not be applied due to a failure during initialization of the main configuration.";
+static const char* NO_SD_CONFIGURATION_ERROR =
+	"Failed to read configuration from SD. The file is missing, is not valid JSON or has a wrong RequestType.";
+static const char* NO_MAIN_CONFIGURATION_ERROR = "No main configuration has been loaded from SD.";
 
 void setUp()
 {
@@ -44,6 +51,21 @@ static void powerOnWithMainConfiguration()
 	DynamicJsonDocument configuration = getMainConfiguration();
 	device.powerOn(configuration);
 	device.run(6000);
+}
+
+// It is rejected, because it has no sensors. The target temperature shows whether it is used.
+static DynamicJsonDocument getInvalidConfiguration()
+{
+	DynamicJsonDocument configuration = getChangedConfiguration(-8);
+	configuration["Data"].remove("TemperatureSensors");
+	return configuration;
+}
+
+static void writeFile(const DynamicJsonDocument& configuration)
+{
+	std::string content;
+	serializeJson(configuration, content);
+	board.files["/Configuration.json"] = content;
 }
 
 static float getTargetTemperature(uint8_t requestType)
@@ -178,6 +200,70 @@ void readSdConfiguration_fileDiffersFromTheRunningConfiguration()
 	TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
 }
 
+// A missing file, invalid JSON and wrong request types
+static std::vector<std::string> getFilesWithoutConfiguration()
+{
+	DynamicJsonDocument configuration = getMainConfiguration();
+	std::string cutOff;
+	serializeJson(configuration, cutOff);
+	cutOff.resize(cutOff.length() / 2);
+
+	configuration["RequestType"] = 53;
+	std::string wrongType;
+	serializeJson(configuration, wrongType);
+
+	return { "", "text", cutOff, wrongType, "{\"RequestType\":20}", "{\"RequestType\":99}", "{}" };
+}
+
+static void assertNoConfiguration(uint8_t requestType, const char* error)
+{
+	DynamicJsonDocument reply = device.send(requestType);
+	assertReply(reply, requestType, false);
+	TEST_ASSERT_TRUE(reply.containsKey("Data"));
+	TEST_ASSERT_TRUE(reply["Data"].isNull());
+	TEST_ASSERT_EQUAL_STRING(error, reply["ErrorMessage"]);
+	TEST_ASSERT_FALSE(board.isRestarted);
+}
+
+void readSdConfiguration_noConfigurationAtStartup()
+{
+	for (const std::string& file : getFilesWithoutConfiguration())
+	{
+		device.powerOnWithoutConfiguration();
+		board.files["/Configuration.json"] = file;
+		assertNoConfiguration(20, NO_SD_CONFIGURATION_ERROR);
+	}
+}
+
+void readSdConfiguration_noConfigurationWhileTheDeviceIsRunning()
+{
+	powerOnWithMainConfiguration();
+	std::string validFile = device.getFile();
+	for (const std::string& file : getFilesWithoutConfiguration())
+	{
+		board.files["/Configuration.json"] = file;
+		assertNoConfiguration(20, NO_SD_CONFIGURATION_ERROR);
+	}
+	TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+	assertControlUsesTarget(-4);
+
+	board.files["/Configuration.json"] = validFile;
+	assertReply(device.send(20), 20, true);
+}
+
+void readSdConfiguration_fileFailsValidation()
+{
+	device.powerOnWithoutConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	writeFile(invalid);
+	assertReply(device.readConfigurationFromCard(), 100, false);
+
+	DynamicJsonDocument reply = device.send(20);
+
+	assertReply(reply, 20, true);
+	assertContainsJson(invalid["Data"], reply["Data"]);
+}
+
 // Requirement: Read the main configuration
 
 void readMainConfiguration_normalOperation()
@@ -195,6 +281,59 @@ void readMainConfiguration_temporaryConfigurationIsActive()
 	DynamicJsonDocument temporary = getChangedConfiguration(-8);
 	device.send(53, temporary);
 	TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+}
+
+void readMainConfiguration_invalidConfigurationWasRejected()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument expected = getMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+
+	DynamicJsonDocument reply = device.send(21);
+
+	assertReply(reply, 21, true);
+	assertContainsJson(expected["Data"], reply["Data"]);
+}
+
+void readMainConfiguration_nothingWasRead()
+{
+	device.powerOnWithoutConfiguration();
+	assertNoConfiguration(21, NO_MAIN_CONFIGURATION_ERROR);
+}
+
+void readMainConfiguration_fileHasAWrongRequestType()
+{
+	device.powerOnWithoutConfiguration();
+	DynamicJsonDocument configuration = getMainConfiguration();
+	configuration["RequestType"] = 53;
+	writeFile(configuration);
+	assertReply(device.readConfigurationFromCard(), 100, false);
+
+	assertNoConfiguration(21, NO_MAIN_CONFIGURATION_ERROR);
+}
+
+void readMainConfiguration_fileWasRejected()
+{
+	device.powerOnWithoutConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	writeFile(invalid);
+	for (int i = 0; i < 2; i++)
+	{
+		assertReply(device.readConfigurationFromCard(), 100, false);
+		assertNoConfiguration(21, NO_MAIN_CONFIGURATION_ERROR);
+	}
+}
+
+void readMainConfiguration_onlyATemporaryConfiguration()
+{
+	device.powerOnWithoutConfiguration();
+	DynamicJsonDocument temporary = getChangedConfiguration(-8);
+	assertReply(device.send(53, temporary), 53, true);
+
+	assertNoConfiguration(21, NO_MAIN_CONFIGURATION_ERROR);
+
+	assertControlUsesTarget(-8);
 }
 
 // Requirement: Soft reset
@@ -265,8 +404,6 @@ void updateAndApply_validConfiguration()
 
 void updateAndApply_invalidConfiguration()
 {
-	TEST_IGNORE_MESSAGE("Bug #16: the running sensors read their addresses from freed memory");
-
 	powerOnWithMainConfiguration();
 	DynamicJsonDocument invalid = getBaseConfiguration();
 	invalid["Data"].remove("TemperatureSensors");
@@ -278,6 +415,78 @@ void updateAndApply_invalidConfiguration()
 	TEST_ASSERT_EQUAL(0, file["Data"]["TemperatureSensors"]["DS18B20"]["Items"].size());
 	device.run(10000);
 	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
+}
+
+void updateAndApply_invalidConfigurationWhileATemporaryOneIsActive()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument temporary = getChangedConfiguration(-6);
+	device.send(53, temporary);
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+
+	assertReply(device.send(52, invalid), 52, false);
+
+	assertControlUsesTarget(-6);
+}
+
+void updateAndApply_validConfigurationAfterAnInvalidOne()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+	assertReply(device.send(52, invalid), 52, false);
+	DynamicJsonDocument changed = getChangedConfiguration(-6);
+
+	assertReply(device.send(52, changed), 52, true);
+
+	TEST_ASSERT_EQUAL_FLOAT(-6, getTargetTemperature(21));
+	assertControlUsesTarget(-6);
+}
+
+// Requirements: Update the stored configuration, and Update and apply it. The write fails.
+
+static void assertFailedSaveKeepsThePreviousConfiguration(uint8_t command)
+{
+	// A save has fewer steps. If a step after the last one fails, the save is successful.
+	int failedSaves = 0;
+	for (int steps = 0; steps < 8; steps++)
+	{
+		device.reset();
+		powerOnWithMainConfiguration();
+		board.cardStepsBeforeFailure = steps;
+		DynamicJsonDocument changed = getChangedConfiguration(-8);
+
+		DynamicJsonDocument reply = device.send(command, changed);
+
+		TEST_ASSERT_EQUAL(command, reply["ResponseType"].as<int>());
+		if (reply["Success"])
+		{
+			TEST_ASSERT_EQUAL_FLOAT(-8, getTargetTemperature(20));
+			continue;
+		}
+		failedSaves++;
+		std::string message = reply["ErrorMessage"].as<const char*>();
+		std::string start = "Failed write configuration to SD.";
+		TEST_ASSERT_EQUAL_STRING(start.c_str(), message.substr(0, start.length()).c_str());
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(20));
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+		assertControlUsesTarget(-4);
+
+		device.powerOnWithoutConfiguration();
+		assertReply(device.readConfigurationFromCard(), 100, true);
+		TEST_ASSERT_EQUAL_FLOAT(-4, getTargetTemperature(21));
+	}
+	TEST_ASSERT_GREATER_THAN(0, failedSaves);
+}
+
+void updateStoredConfiguration_failedWriteKeepsThePreviousOne()
+{
+	assertFailedSaveKeepsThePreviousConfiguration(51);
+}
+
+void updateAndApply_failedWriteKeepsThePreviousOne()
+{
+	assertFailedSaveKeepsThePreviousConfiguration(52);
 }
 
 // Requirement: Apply a temporary configuration
@@ -300,6 +509,22 @@ void temporaryConfiguration_isNotValidated()
 	DynamicJsonDocument temporary = getBaseConfiguration();
 	temporary["Data"].remove("TemperatureSensors");
 	assertReply(device.send(53, temporary), 53, true);
+}
+
+// The task in main.cpp starts the device with a temporary configuration when isInit() is true after
+// the file was read again. The configuration spec allows this only for a missing or malformed file.
+void temporaryConfiguration_doesNotStartTheDeviceWhileTheFileIsRejected()
+{
+	device.powerOnWithoutConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	writeFile(invalid);
+	assertReply(device.readConfigurationFromCard(), 100, false);
+	DynamicJsonDocument temporary = getMainConfiguration();
+	assertReply(device.send(53, temporary), 53, true);
+
+	assertReply(device.readConfigurationFromCard(), 100, false);
+
+	TEST_ASSERT_FALSE(_configurationService->isInit());
 }
 
 // Requirement: Return to the main configuration
@@ -328,6 +553,18 @@ void returnToMainConfiguration_storedFileIsNotApplied()
 	assertControlUsesTarget(-4);
 }
 
+void returnToMainConfiguration_invalidConfigurationWasRejected()
+{
+	powerOnWithMainConfiguration();
+	DynamicJsonDocument invalid = getInvalidConfiguration();
+	assertReply(device.send(52, invalid), 52, false);
+
+	assertReply(device.send(54), 54, true);
+
+	TEST_ASSERT_EQUAL(4, device.getStatus(1)["Data"]["TemperatureSensors"].size());
+	assertControlUsesTarget(-4);
+}
+
 // Requirement: Configuration type is reserved for the SD card file
 
 void configurationType_sentOverSerial()
@@ -353,18 +590,32 @@ int main()
 	RUN_TEST(periodicStatus_temperatureSensors);
 	RUN_TEST(periodicStatus_pwms);
 	RUN_TEST(readSdConfiguration_fileDiffersFromTheRunningConfiguration);
+	RUN_TEST(readSdConfiguration_noConfigurationAtStartup);
+	RUN_TEST(readSdConfiguration_noConfigurationWhileTheDeviceIsRunning);
+	RUN_TEST(readSdConfiguration_fileFailsValidation);
 	RUN_TEST(readMainConfiguration_normalOperation);
 	RUN_TEST(readMainConfiguration_temporaryConfigurationIsActive);
+	RUN_TEST(readMainConfiguration_invalidConfigurationWasRejected);
+	RUN_TEST(readMainConfiguration_nothingWasRead);
+	RUN_TEST(readMainConfiguration_fileHasAWrongRequestType);
+	RUN_TEST(readMainConfiguration_fileWasRejected);
+	RUN_TEST(readMainConfiguration_onlyATemporaryConfiguration);
 	RUN_TEST(softReset_restart);
 	RUN_TEST(updateStoredConfiguration_fileIsWritten);
 	RUN_TEST(updateStoredConfiguration_isNotValidated);
 	RUN_TEST(updateStoredConfiguration_writeFails);
 	RUN_TEST(updateAndApply_validConfiguration);
 	RUN_TEST(updateAndApply_invalidConfiguration);
+	RUN_TEST(updateAndApply_invalidConfigurationWhileATemporaryOneIsActive);
+	RUN_TEST(updateAndApply_validConfigurationAfterAnInvalidOne);
+	RUN_TEST(updateStoredConfiguration_failedWriteKeepsThePreviousOne);
+	RUN_TEST(updateAndApply_failedWriteKeepsThePreviousOne);
 	RUN_TEST(temporaryConfiguration_isApplied);
 	RUN_TEST(temporaryConfiguration_isNotValidated);
+	RUN_TEST(temporaryConfiguration_doesNotStartTheDeviceWhileTheFileIsRejected);
 	RUN_TEST(returnToMainConfiguration_temporaryConfigurationIsActive);
 	RUN_TEST(returnToMainConfiguration_storedFileIsNotApplied);
+	RUN_TEST(returnToMainConfiguration_invalidConfigurationWasRejected);
 	RUN_TEST(configurationType_sentOverSerial);
 	return UNITY_END();
 }

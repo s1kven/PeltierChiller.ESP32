@@ -8,20 +8,30 @@
 #include "Services/TimeService.h"
 #include "Services/WifiService.h"
 
-String Services::FileService::readFile(const char* path)
+// A file with one byte is unfinished, like in the real service.
+static bool markFile(const char* path)
 {
-	return String(board.files[path].c_str());
+	return board.files[path].length() <= 1 || board.changeFile(path, "{");
 }
 
-// Returns the number of written bytes. The real service also writes a line break of 2 bytes.
-uint32_t Services::FileService::writeFile(const char* fileName, String content)
+bool Services::FileService::readFile(const char* path, String& content)
 {
-	if (board.isCardFull)
-	{
-		return 0;
-	}
-	board.files[fileName] = std::string(content.c_str()) + "\r\n";
-	return board.files[fileName].length();
+	std::string file = board.files.count(path) ? board.files[path] : "";
+	bool isRead = !board.isCardUnreadable || file.empty();
+	content = (isRead ? file : file.substr(0, file.length() / 2)).c_str();
+	return isRead && file.length() != 1;
+}
+
+// The real service also reads the content back. SimulatedBoard has only the result: a failed step.
+bool Services::FileService::writeFile(const char* fileName, const String& content)
+{
+	return markFile(fileName) && !board.isCardFull && !board.isCardUnreadable
+		&& board.changeFile(fileName, content.c_str());
+}
+
+bool Services::FileService::clearFile(const char* fileName)
+{
+	return markFile(fileName);
 }
 
 Services::LogService::LogService(Communication::Models::Configurations::LogConfiguration* logConfig,

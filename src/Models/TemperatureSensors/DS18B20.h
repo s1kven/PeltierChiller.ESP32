@@ -17,7 +17,7 @@ namespace Models
 		{
 		private:
 			DallasTemperature* _sensor;
-			uint8_t* _sensorAddress;
+			DeviceAddress _sensorAddress;
 
 		protected:
 

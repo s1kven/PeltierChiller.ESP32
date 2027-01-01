@@ -2,6 +2,7 @@
 
 bool Services::FileService::createDirectory(const char *directory)
 {
+	loadVolume();
 	if (_sd.exists(directory) || (!_sd.exists(directory) && _sd.mkdir(directory))) 
 	{
 		return true;
@@ -52,22 +53,56 @@ LinkedList<Helpers::FileInfo>* Services::FileService::getFilesOlderThanDate(Stri
 
 bool Services::FileService::init(uint8_t cs)
 {
-	return _sd.begin(cs, SD_SCK_MHZ(16));
+	_isCardInit = _sd.begin(cs, SD_SCK_MHZ(16));
+	_isVolumeLoaded = _isCardInit;
+	return _isCardInit;
 }
 
-String Services::FileService::readFile(const char* path)
+bool Services::FileService::loadVolume()
 {
-	String content = "";
-    SdFile file;
-	if (file.open(path, O_READ)) 
+	if (_isCardInit && !_isVolumeLoaded)
 	{
-		while (file.available()) 
-        {
-            content += (char)file.read();
-        }
-        file.close();
+		// Ends a failed read. Without it, SdFat cannot read the same sector again.
+		_sd.card()->syncDevice();
+		_isVolumeLoaded = _sd.volumeBegin();
 	}
-	return content;
+	return _isVolumeLoaded;
+}
+
+// Call it after every error, because SdFat keeps a sector that it could not write, and does not read
+// anything until it is written. If the card does not answer now, the next access tries it again.
+bool Services::FileService::reloadVolume()
+{
+	_isVolumeLoaded = false;
+	return loadVolume();
+}
+
+bool Services::FileService::readFile(const char* path, String& content)
+{
+	content = "";
+	loadVolume();
+	SdFile file;
+	if (!file.open(path, O_READ))
+	{
+		return reloadVolume() && !_sd.exists(path);
+	}
+	uint32_t size = file.fileSize();
+	while (content.length() < size)
+	{
+		int character = file.read();
+		if (character < 0)
+		{
+			break;
+		}
+		content += (char)character;
+	}
+	file.close();
+	if (content.length() != size)
+	{
+		reloadVolume();
+		return false;
+	}
+	return size != _unfinishedFileSize;
 }
 
 uint32_t Services::FileService::appendFile(const char *fileName, String content)
@@ -112,25 +147,67 @@ uint32_t Services::FileService::appendFile(const char *path, const char *fileNam
 	return 0;
 }
 
-uint32_t Services::FileService::writeFile(const char *fileName, String content)
+// The card gets the full length of the file only in close(), after the content was checked. Do not use
+// O_TRUNC or remove(): they free the space of the file before the directory entry changes. If the power
+// is lost in between, other files can overwrite it.
+bool Services::FileService::writeFile(const char *fileName, const String& content)
 {
-    uint32_t writeBytes = 0;
-    FsFile file = _sd.open(fileName, O_RDWR | O_CREAT | O_TRUNC);
-    if (file) 
-    {
-        writeBytes = file.println(content);
-        file.close();
-    }
-    return writeBytes;
+	loadVolume();
+	FsFile file = _sd.open(fileName, O_RDWR | O_CREAT);
+	bool isWritten = file
+		&& markAsUnfinished(file)
+		&& file.seekSet(0)
+		&& file.write(content.c_str(), content.length()) == content.length()
+		&& hasContent(file, content)
+		&& file.close();
+	if (!isWritten)
+	{
+		// Do not close the file, because that would store its length.
+		reloadVolume();
+	}
+	return isWritten;
 }
 
-uint32_t Services::FileService::writeFile(const char *path, const char *fileName, String content)
+bool Services::FileService::writeFile(const char *path, const char *fileName, const String& content)
 {
 	if(createDirectory(path) && _sd.open(path, O_DIRECTORY))
 	{
 		return writeFile((String(path) + String(fileName)).c_str(), content);
 	}
-	return 0;
+	return false;
+}
+
+bool Services::FileService::clearFile(const char *fileName)
+{
+	loadVolume();
+	FsFile file = _sd.open(fileName, O_RDWR);
+	bool isCleared = file && markAsUnfinished(file) && file.close();
+	if (!isCleared)
+	{
+		reloadVolume();
+	}
+	return isCleared;
+}
+
+bool Services::FileService::markAsUnfinished(FsFile& file)
+{
+	return file.fileSize() <= _unfinishedFileSize || file.truncate(_unfinishedFileSize);
+}
+
+bool Services::FileService::hasContent(FsFile& file, const String& content)
+{
+	if (!file.seekSet(0))
+	{
+		return false;
+	}
+	for (uint32_t i = 0; i < content.length(); i++)
+	{
+		if (file.read() != (uint8_t)content[i])
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 bool Services::FileService::createFile(const char *fileName)

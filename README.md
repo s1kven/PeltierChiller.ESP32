@@ -57,6 +57,8 @@ Each PC overclockers finally comes to limitation of cooling system. And most of 
 
 The configuration file must be stored on MicroSD card which you connect to ESP32 before. Format MicroSD to FAT32.  The name and extension should remain the same - **"Configuration.json"**. Example of it you can find [here](https://github.com/s1kven/PeltierChiller.ESP32/blob/main/Configuration.json).
 
+When you save a new configuration with a command, the device keeps the previous one in the file **"CONFIG.BAK"** on the same card. If the save fails or the power goes out, the device works with this file, and "Configuration.json" can be almost empty. In this case do not delete "CONFIG.BAK". Send the configuration again, or copy a complete "Configuration.json" to the card.
+
 
 >[!WARNING]
 > 
