@@ -27,11 +27,13 @@ namespace Services
 		uint8_t _dallasTemperatureSensorsPin;
 		LinkedList<Models::TemperatureSensors::BaseSensor*>* _temperatureSensors;
 		uint32_t _sensorsRequestTimer = 0;
+		bool _areSensorsRead = false;
 
 		Communication::Models::Configurations::TemperatureSensors::TemperatureSensorsConfiguration* _configuration;
 
 		void dallasInit();
 		void initConfiguration();
+		bool isSensorMeasured(Models::TemperatureSensors::BaseSensor* sensor);
 
 	public:
 
@@ -40,6 +42,9 @@ namespace Services
 		float getHumidityForSpecificTarget(Models::Enums::TemperatureSensorTarget);
 		float getPressureForSpecificTarget(Models::Enums::TemperatureSensorTarget);
 		float getDewPointTemperature(Models::Enums::TemperatureSensorTarget);
+		// False until every sensor of the target has a measured value, and while one is not connected.
+		// The temperature of the target means nothing then.
+		bool isMeasured(Models::Enums::TemperatureSensorTarget);
 		float getSensorTemperature(uint8_t);
 		String getSensorTarget(uint8_t);
 		const char* getTemperatureSensorTargetName(Models::Enums::TemperatureSensorTarget);

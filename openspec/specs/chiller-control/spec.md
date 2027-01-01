@@ -84,6 +84,13 @@ ignored until this is finished.
 - **AND** the potentiometer is set to `MaxPotentiometerValue` within `ComputePidDelay` milliseconds
 - **AND** the press is passed on to the PC when the cold circuit temperature is at or below the target temperature
 
+#### Scenario: Cool first without a measurement
+- **GIVEN** `StartupPcAfterFeatTargetTemperature` is true
+- **AND** a cold circuit sensor, or with `ChillerType` 2 or 3 a room sensor, has not been measured yet or is a DS18B20 or BME280 that is not connected
+- **WHEN** a press is registered in the off state
+- **THEN** the chiller turns on and `PowerSignal` stays LOW
+- **AND** the press is passed on to the PC when all these sensors have been measured and the cold circuit temperature is at or below the target temperature
+
 ### Requirement: Power button while the PC is on
 When a press is registered in the running state, the device SHALL hold `PowerSignal` HIGH
 for as long as the user held the button, and SHALL keep the chiller on until the PC voltage

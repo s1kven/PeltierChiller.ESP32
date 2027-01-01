@@ -28,7 +28,6 @@ namespace Services
 		float _voltmeterThreshold;
 		uint32_t _voltmeterR1;
 		uint32_t _voltmeterR2;
-		float _targetTemperature;
 		bool _isDelayEnablingPc;
 
 		uint32_t _sensorsRequestDelay;
@@ -66,6 +65,9 @@ namespace Services
 		void initConfiguration(); 
 		void handlePcVoltage();
 		void manageChillerLoad();
+		float getTargetTemperature();
+		bool areSensorsMeasured();
+		bool isTargetTemperatureReached();
 		int computePID(float _currentT, float _targetT, float _kp, float _ki, float _kd, float _dt);
 		void handleChillerState(float pcVoltage);
 		void handlePowerButton();

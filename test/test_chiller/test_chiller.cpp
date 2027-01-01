@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <initializer_list>
 #include <unity.h>
+#include <vector>
 #include "Device.h"
 
 void setUp()
@@ -181,8 +182,6 @@ void startPc_coolFirst()
 	DynamicJsonDocument configuration = getBaseConfiguration();
 	configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = true;
 	device.powerOn(configuration);
-	// The target temperature is known only after the first calculation (bug #12).
-	device.run(6000);
 
 	device.pressPowerButton(1000);
 	device.run(20);
@@ -195,6 +194,226 @@ void startPc_coolFirst()
 	// The target is 21 °C: the room has 25 °C, and TargetTemperature is -4.
 	board.setDs18b20(COLD_SENSOR, 21);
 	TEST_ASSERT_UINT32_WITHIN(50, 1000, measurePowerSignal());
+}
+
+// Every ChillerType with a target of 21 °C, and presses at different times after power-on
+struct CoolFirstCase
+{
+	uint8_t chillerType;
+	float targetTemperature;
+	uint32_t pressTime;
+	char name[60];
+};
+
+static std::vector<CoolFirstCase> getCoolFirstCases()
+{
+	std::vector<CoolFirstCase> cases;
+	for (uint8_t chillerType : { 1, 2, 3 })
+	{
+		for (uint32_t pressTime : { 0, 500, 1500, 2500, 4000, 4900, 5100, 9000 })
+		{
+			// The room has 25 °C and a dew point of 14 °C.
+			CoolFirstCase item = { chillerType, chillerType == 1 ? 21.0f : chillerType == 2 ? -4.0f : 7.0f, pressTime, "" };
+			snprintf(item.name, sizeof(item.name), "ChillerType %d, pressed after %d ms", chillerType, (int)pressTime);
+			cases.push_back(item);
+		}
+	}
+	return cases;
+}
+
+static DynamicJsonDocument getCoolFirstConfiguration(uint8_t chillerType, float targetTemperature)
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["ChillerType"] = chillerType;
+	configuration["Data"]["TargetTemperature"] = targetTemperature;
+	configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = true;
+	return configuration;
+}
+
+static void pressAfterPowerOn(const CoolFirstCase& item, float coldTemperature)
+{
+	device.reset();
+	board.setBme280(BME280_ADDRESS, 25, 50.51, 101325);
+	board.setDs18b20(COLD_SENSOR, coldTemperature);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(item.chillerType, item.targetTemperature);
+	device.powerOn(configuration);
+	device.run(item.pressTime);
+	device.pressPowerButton(200);
+}
+
+void startPc_pressedAfterPowerOnAboveTheTarget()
+{
+	for (const CoolFirstCase& item : getCoolFirstCases())
+	{
+		pressAfterPowerOn(item, 21.5);
+		TEST_ASSERT_EQUAL_MESSAGE(0, measurePowerSignal(), item.name);
+		TEST_ASSERT_EQUAL_MESSAGE(0, measurePowerSignal(), item.name);
+		TEST_ASSERT_TRUE_MESSAGE(device.isChillerOn(), item.name);
+
+		board.setDs18b20(COLD_SENSOR, 20.9);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, measurePowerSignal(), item.name);
+	}
+}
+
+void startPc_pressedAfterPowerOnAtTheTarget()
+{
+	for (const CoolFirstCase& item : getCoolFirstCases())
+	{
+		// The dew point is not exactly 14 °C.
+		pressAfterPowerOn(item, item.chillerType == 3 ? 20.95 : 21);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, measurePowerSignal(), item.name);
+	}
+}
+
+void startPc_pressedAfterPowerOnBelowTheTarget()
+{
+	for (const CoolFirstCase& item : getCoolFirstCases())
+	{
+		pressAfterPowerOn(item, 15);
+		TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 200, measurePowerSignal(), item.name);
+	}
+}
+
+void startPc_targetFollowsTheRoomWhileCooling()
+{
+	board.setDs18b20(COLD_SENSOR, 23);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(2, -4);
+	device.powerOn(configuration);
+	device.pressPowerButton(200);
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+
+	device.setRoomTemperature(27);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+void startPc_pressIsFinishedWhenTheColdCircuitWarmsUp()
+{
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(2, -4);
+	device.powerOn(configuration);
+	device.run(6000);
+	device.pressPowerButton(6000);
+	device.run(20);
+	TEST_ASSERT_TRUE(device.isPowerSignalOn());
+
+	board.setDs18b20(COLD_SENSOR, 25);
+	TEST_ASSERT_UINT32_WITHIN(50, 6000, measurePowerSignal());
+}
+
+// Until a sensor has been measured, its temperature is unknown and must not start the PC. The cold
+// circuit has 25 °C and the target is 21 °C in these tests.
+
+static void assertPcStartsOnlyAfterCooling(DynamicJsonDocument& configuration, void (*setColdTemperature)(float))
+{
+	setColdTemperature(25);
+	device.powerOn(configuration);
+	device.pressPowerButton(200);
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	setColdTemperature(20);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+static void setColdBme280(float temperature)
+{
+	board.setBme280(BME280_ADDRESS, temperature, 50, 101325);
+}
+
+static void setColdDs18b20(float temperature)
+{
+	board.setDs18b20(COLD_SENSOR, temperature);
+}
+
+void startPc_coldCircuitIsNotMeasuredYet()
+{
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	configuration["Data"]["TemperatureSensors"]["BME280"]["Items"][0]["Target"] = 3;
+	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
+	assertPcStartsOnlyAfterCooling(configuration, setColdBme280);
+}
+
+// A DS18B20 contains 85 °C before its first conversion, so the target would be 81 °C.
+void startPc_roomIsNotMeasuredYet()
+{
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(2, -4);
+	configuration["Data"]["TemperatureSensors"]["BME280"]["Items"][0]["Target"] = 3;
+	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
+	assertPcStartsOnlyAfterCooling(configuration, setColdBme280);
+}
+
+// DS18B20 and BME280 are not read in the first second.
+void startPc_sensorsAreRequestedInTheFirstSecond()
+{
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	configuration["Data"]["Timers"]["TemperatureSensorsRequestDelay"] = 100;
+	assertPcStartsOnlyAfterCooling(configuration, setColdDs18b20);
+}
+
+// A sensor that is not connected or has a short circuit is never measured.
+
+static const uint8_t NTC_PIN = 34;
+static const Ds18b20Address SECOND_COLD_SENSOR = {{ 40, 5, 5, 5, 5, 5, 5, 100 }};
+
+static void assertPcDoesNotStart(DynamicJsonDocument& configuration)
+{
+	device.powerOn(configuration);
+	device.pressPowerButton(200);
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	TEST_ASSERT_EQUAL(0, measurePowerSignal());
+	TEST_ASSERT_TRUE(device.isChillerOn());
+}
+
+void startPc_coldDs18b20IsNotConnected()
+{
+	board.setDs18b20(COLD_SENSOR, -127);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	assertPcDoesNotStart(configuration);
+
+	board.setDs18b20(COLD_SENSOR, 20);
+	TEST_ASSERT_UINT32_WITHIN(50, 200, measurePowerSignal());
+}
+
+void startPc_oneOfTwoColdSensorsIsNotConnected()
+{
+	board.setDs18b20(COLD_SENSOR, 25);
+	board.setDs18b20(SECOND_COLD_SENSOR, -127);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	JsonObject second = configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].createNestedObject();
+	for (uint8_t value : SECOND_COLD_SENSOR)
+	{
+		second["Address"].add(value);
+	}
+	second["Name"] = "Second cold";
+	second["Target"] = 3;
+	assertPcDoesNotStart(configuration);
+}
+
+void startPc_coldBme280IsNotConnected()
+{
+	// The library returns 0 for everything.
+	board.setBme280(BME280_ADDRESS, 0, 0, 0);
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	configuration["Data"]["TemperatureSensors"]["BME280"]["Items"][0]["Target"] = 3;
+	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
+	assertPcDoesNotStart(configuration);
+}
+
+void startPc_coldNtcHasAShortCircuit()
+{
+	DynamicJsonDocument configuration = getCoolFirstConfiguration(1, 21);
+	configuration["Data"]["TemperatureSensors"]["DS18B20"]["Items"].remove(1);
+	JsonObject ntc = configuration["Data"]["TemperatureSensors"].createNestedObject("NTC");
+	ntc["AdcResolution"] = 12;
+	JsonObject item = ntc.createNestedArray("Items").createNestedObject();
+	item["Address"] = NTC_PIN;
+	item["Name"] = "Cold";
+	item["Target"] = 3;
+	item["Resistance"] = 10000;
+	item["ResistanceNTC"] = 10000;
+	item["BCoefficient"] = 3950;
+	item["BaseTemperature"] = 25;
+	item["SupplyVoltage"] = 3.3;
+
+	board.setAnalog(NTC_PIN, 0);
+	assertPcDoesNotStart(configuration);
 }
 
 // Requirement: Power button while the PC is on
@@ -408,6 +627,18 @@ int main()
 	RUN_TEST(startPc_immediately);
 	RUN_TEST(startPc_voltageIsIgnoredUntilThePressIsFinished);
 	RUN_TEST(startPc_coolFirst);
+	RUN_TEST(startPc_pressedAfterPowerOnAboveTheTarget);
+	RUN_TEST(startPc_pressedAfterPowerOnAtTheTarget);
+	RUN_TEST(startPc_pressedAfterPowerOnBelowTheTarget);
+	RUN_TEST(startPc_targetFollowsTheRoomWhileCooling);
+	RUN_TEST(startPc_pressIsFinishedWhenTheColdCircuitWarmsUp);
+	RUN_TEST(startPc_coldCircuitIsNotMeasuredYet);
+	RUN_TEST(startPc_roomIsNotMeasuredYet);
+	RUN_TEST(startPc_sensorsAreRequestedInTheFirstSecond);
+	RUN_TEST(startPc_coldDs18b20IsNotConnected);
+	RUN_TEST(startPc_oneOfTwoColdSensorsIsNotConnected);
+	RUN_TEST(startPc_coldBme280IsNotConnected);
+	RUN_TEST(startPc_coldNtcHasAShortCircuit);
 	RUN_TEST(powerButtonWhilePcIsOn_pcShutsDown);
 	RUN_TEST(powerButtonWhilePcIsOn_pcIgnoresThePress);
 	RUN_TEST(targetTemperature_fixed);
