@@ -27,6 +27,7 @@ namespace Communication
 				void init() override;
 
 			public:
+				virtual ~BaseRequest() = default;
 				virtual void invoke() = 0;
 				virtual void clear() = 0;
 				virtual bool isIndependentToConfig() = 0;

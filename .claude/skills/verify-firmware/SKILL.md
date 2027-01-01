@@ -1,13 +1,25 @@
 ---
 name: verify-firmware
-description: Build the PeltierChiller firmware, compare its size, and prepare a checklist for testing on the ESP32 board. Use after changing C++ code, before committing firmware changes, before archiving an OpenSpec change, or when the user asks to verify, check or test the firmware.
+description: Run the unit tests, build the PeltierChiller firmware, compare its size, and prepare a checklist for testing on the ESP32 board. Use after changing C++ code, before committing firmware changes, before archiving an OpenSpec change, or when the user asks to verify, check or test the firmware.
 ---
 
 # Verify the firmware
 
-There are no automated tests. The build proves that the code compiles and fits, nothing more.
+The unit tests check the logic against the specs. The build proves that the code compiles and
+fits. Neither proves that it works on the board.
 
-## 1. Build
+## 1. Run the unit tests
+
+```bash
+pio test -e native
+```
+
+- Always use `-e native`. For an ESP32 environment, `pio test` would upload to the board.
+- Every test must pass, except skipped ones, which name the bug they wait for.
+- If a test fails, compare the code with the spec. Do not change a test to match the code.
+- If the change adds or changes behaviour that the tests can cover, check that it has a test.
+
+## 2. Build
 
 ```bash
 pio run
@@ -19,7 +31,7 @@ If `pio` is not on PATH, use `~/.platformio/penv/bin/pio run`.
   warning comes from the SdFat library and can be ignored.
 - PlatformIO only prints warnings for files it recompiles.
 
-## 2. Compare the size
+## 3. Compare the size
 
 Read the `RAM:` and `Flash:` lines. To compare fairly, build the last commit in a separate
 worktree instead of stashing the user's work:
@@ -36,12 +48,12 @@ about 500 bytes.
 Tell the user if static RAM grows by more than 1 KB or flash use goes over 85%. The `RAM` figure
 does not include the heap, so review new `new`, `String` and `DynamicJsonDocument` use by reading.
 
-## 3. Review what the build cannot catch
+## 4. Review what the tests and the build cannot catch
 
 Check the changed code against "Rules that are easy to break" in `CLAUDE.md`: mutex order, stack
 use, memory ownership, null pointers, JSON sizes, and services replaced at runtime.
 
-## 4. Check the specs
+## 5. Check the specs
 
 ```bash
 openspec validate --all
@@ -49,7 +61,7 @@ openspec validate --all
 
 Compare the changed behaviour with the scenarios in the related spec.
 
-## 5. Write the board checklist
+## 6. Write the board checklist
 
 Turn each affected spec scenario into a step: what to send or do, and what to expect. Add the
 checks for the area that changed:
@@ -62,9 +74,10 @@ checks for the area that changed:
 | Tasks, mutexes, memory | run for at least 30 minutes with status messages and repeated requests, no restart |
 | Logging, Wi-Fi, time | with Wi-Fi, without Wi-Fi, SD card removed |
 
-## 6. Report
+## 7. Report
 
-Say separately what was built, what was reviewed by reading, and what still needs the board.
+Say separately what the unit tests checked, what was built, what was reviewed by reading, and what
+still needs the board.
 
 Do not run `pio run -t upload` unless the user agrees in this conversation. The board may be
 cooling a running PC.

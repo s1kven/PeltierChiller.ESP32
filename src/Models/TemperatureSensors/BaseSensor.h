@@ -31,6 +31,7 @@ namespace Models
 
 			BaseSensor(Models::Enums::TemperatureSensorTarget _sensorTarget, 
 				Models::Enums::TemperatureSensorType _sensorType, String name);
+			virtual ~BaseSensor() = default;
 			void init();
 			float getTemperature();
 			virtual void sensorRequest() = 0;

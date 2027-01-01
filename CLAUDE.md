@@ -11,6 +11,7 @@ in `CONTRIBUTING.md`.
 ## Commands
 
 ```bash
+pio test -e native       # unit tests on the computer
 pio run                  # build
 pio run -t upload        # flash the board
 pio device monitor       # serial monitor, 460800 baud
@@ -21,8 +22,13 @@ openspec validate --all  # check specs and changes
 If `pio` is not on PATH, use `~/.platformio/penv/bin/pio`.
 
 - **Never flash the board without asking first.** It may be cooling a running PC.
-- There are no automated tests. Build after every code change, then list what has to be
-  checked on the board. Never claim behaviour was verified when only the build ran.
+- **Only run `pio test` with `-e native`.** For the ESP32 environment it would upload to the board;
+  `test_ignore = *` in `platformio.ini` prevents that and must stay.
+- After every code change, run the unit tests and build, then list what has to be checked on the
+  board. The tests do not cover `main.cpp`, Wi-Fi, time, logs or real hardware. Never claim
+  behaviour was verified when only the build ran.
+- New or changed behaviour that the tests can cover gets a test. The expected result comes from the
+  spec. How to add one is in `CONTRIBUTING.md`.
 
 ## Spec-driven development
 
@@ -45,7 +51,7 @@ the board → `openspec-archive-change`.
 - Specs describe behaviour visible from outside (serial, SD card, pins), not classes.
 
 Features: `serial-protocol`, `configuration`, `chiller-control`, `temperature-sensing`,
-`pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`, `simulation` (Wokwi).
+`pwm-control`, `connectivity` (Wi-Fi, NTP), `logging`, `simulation` (Wokwi), `unit-tests`.
 
 ## Code map
 
@@ -59,6 +65,7 @@ Features: `serial-protocol`, `configuration`, `chiller-control`, `temperature-se
 | `src/Communication/Models/Configurations/` | one class per configuration section |
 | `src/Models/` | sensors, PWM devices, relay, button, enums |
 | `Configuration.json`, `Requests/` | example configuration and example messages |
+| `test/` | unit tests: one `test_*` folder per spec, simulated board, `fakes/` for Arduino and libraries |
 | `wokwi.toml`, `diagram.json`, `simulation/` | simulated device, its configuration, custom parts and test scenarios |
 
 ## Rules that are easy to break

@@ -9,7 +9,8 @@ This file is for people changing the firmware. To install and use it, see
 2. Create a branch from `develop`.
 3. If the change affects behaviour, propose it as a spec change and get it reviewed before
    writing code. See [Specs](#specs).
-4. Implement it, build it with `pio run`, and check it on the board.
+4. Implement it, run the [unit tests](#unit-tests), build it with `pio run`, and check it on the
+   board.
 5. Archive the spec change, if there is one.
 6. Open a pull request into `develop`.
 
@@ -64,6 +65,74 @@ Refs: #12
 - Mark a breaking change with `!` or a `BREAKING CHANGE:` footer. Here that means an existing
   `Configuration.json` or a PC application using the serial protocol would stop working.
 - Make one commit per logical change. If two types fit, split it.
+
+## Unit tests
+
+The unit tests check the control logic, the configuration and the serial messages on your
+computer, in a few seconds. You don't need an ESP32 or the simulator.
+
+### Setup
+
+You need macOS or Linux and a C++ compiler. On Windows, use WSL.
+
+- macOS: `xcode-select --install`
+- Debian or Ubuntu: `sudo apt install build-essential`
+
+So far the tests have only been run on macOS. PlatformIO downloads everything else on the first run.
+
+### Run
+
+All tests:
+
+```bash
+pio test -e native
+```
+
+One group:
+
+```bash
+pio test -e native -f test_chiller
+```
+
+Add `-vv` to see the full output, for example the place of a memory error.
+
+**Always use `-e native`.** For an ESP32, `pio test` normally uploads a test program to the board,
+which may be cooling a running PC. The setting `test_ignore = *` in `platformio.ini` prevents this,
+so do not remove it and do not use the option `-i`, which replaces it.
+
+### What they check
+
+The tests run the code from `src/`. Only the hardware, the Arduino libraries and the services for
+files, logs, time and Wi-Fi are replaced. `main.cpp` is not tested, so check changes to tasks,
+mutexes and startup in the simulator or on the board.
+
+A run also fails when the code uses memory it does not own or does something else that is undefined
+in C++. The run then stops, and the remaining tests of that group are not run.
+
+### Add a test
+
+There is one group for each spec, for example `test/test_pwm` for `pwm-control`. Name a test after
+the requirement and the scenario it checks, and add it to `main()` at the end of the file:
+
+```cpp
+// Requirement: Load curve
+
+void loadCurve_aboveTheLastPoint()
+{
+	board.setDs18b20(HOT_SENSOR, 40);
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	device.powerOn(configuration);
+	device.run(6000);
+	TEST_ASSERT_INT_WITHIN(1, 80 * 255 / 100, board.getPwm(FAN_PWM_PIN));
+}
+```
+
+- `board` is everything outside the firmware: temperatures, pins, serial port and SD card.
+- `device` is the firmware. `powerOn` starts it with a configuration, `run` lets time pass, and
+  `send` sends a request.
+- Take the expected result from the spec, not from what the code returns. If they differ, report it
+  and don't change the test to match the code.
+- If new code uses an Arduino or library function that is not replaced yet, add it in `test/fakes`.
 
 ## Simulation
 

@@ -20,6 +20,7 @@ namespace Communication
 
 		public:
 			BaseSerializableObject();
+			virtual ~BaseSerializableObject() = default;
 
 			virtual DynamicJsonDocument createPayload() = 0;
 			uint16_t getJsonSize();
