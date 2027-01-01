@@ -79,16 +79,36 @@ void Services::ChillerService::handlePcVoltage()
 
 void Services::ChillerService::handlePowerButton()
 {
-	_powerButton->setState(!digitalRead(_powerButton->getSignalPin()));
-	if (_powerButton->getState() && !_powerButton->getFlag())
+	bool wasPressed = _powerButton->getState();
+	bool isPressed = !digitalRead(_powerButton->getSignalPin());
+	uint32_t time = millis();
+	_powerButton->setState(isPressed);
+
+	if (isPressed)
 	{
-		_powerButton->setFlag(true);
-		_powerButton->setLastPressTime(millis());
+		if (!wasPressed && !_powerButton->getFlag())
+		{
+			_powerButton->setLastPressTime(time);
+		}
+		// Anything shorter is contact bounce or interference. The time until the release is not used
+		// for this check, because reading the sensors can delay the next round by more than 100 ms.
+		if (time - _powerButton->getLastPressTime() >= _buttonMinPressTime)
+		{
+			_powerButton->setFlag(true);
+		}
 	}
-	else if (!_powerButton->getState() && _powerButton->getFlag() && millis() - _powerButton->getLastPressTime() > _buttonMinPressTime)
+	else if (_powerButton->getFlag())
 	{
-		_powerButton->setFlag(false);
-		_powerButton->setLastPressMillis(millis() - _powerButton->getLastPressTime());
+		if (wasPressed)
+		{
+			_powerButton->setLastTime(time);
+		}
+		else
+		{
+			// Released in two rounds in a row, so it is not a disturbance while the button is held.
+			_powerButton->setFlag(false);
+			_powerButton->setLastPressMillis(_powerButton->getLastTime() - _powerButton->getLastPressTime());
+		}
 	}
 }
 
@@ -106,27 +126,44 @@ void Services::ChillerService::manageChillerLoad()
 	{
 		if (_state == Models::Enums::ChillerState::enabling)
 		{
-			setPotentiometerValue(_potentiometerAddress, _maxPotentiometerValue);
+			// _chillerLoadTimer stays as it is, so the first calculation after this state is not delayed.
+			setChillerLoad(_maxPotentiometerValue);
 		}
-		else
+		else if (areSensorsMeasured())
 		{
 			float coldT = _temperatureService->getTemperatureForSpecificTarget(Models::Enums::TemperatureSensorTarget::coldCircuit);
-			_varResistorValue = computePID(coldT, getTargetTemperature(),
-				_kp, _ki, _kd, _dt) + _pidRatio;
+			setChillerLoad(computePID(coldT, getTargetTemperature(),
+				_kp, _ki, _kd, _dt) + _pidRatio);
 			_chillerLoadTimer = millis();
-
-			if (_varResistorValue > _maxPotentiometerValue)
-			{
-				_varResistorValue = _maxPotentiometerValue;
-			}
-			else if (_varResistorValue < _minPotentiometerValue)
-			{
-				_varResistorValue = _minPotentiometerValue;
-			}
-			_chillerLoadPercentage = ((float)_varResistorValue / (float)_maxPotentiometerValue) * 100.0;
-			setPotentiometerValue(_potentiometerAddress, _varResistorValue);
+			_isWaitingForSensors = false;
+		}
+		else if (!_isWaitingForSensors)
+		{
+			_isWaitingForSensors = true;
+			_sensorsWaitTimer = millis();
+		}
+		else if (millis() - _sensorsWaitTimer >= _computePidDelay)
+		{
+			// Without control, too much cooling can cause condensation.
+			setChillerLoad(_minPotentiometerValue);
+			_sensorsWaitTimer = millis();
 		}
 	}
+}
+
+void Services::ChillerService::setChillerLoad(int16_t varResistorValue)
+{
+	_varResistorValue = varResistorValue;
+	if (_varResistorValue > _maxPotentiometerValue)
+	{
+		_varResistorValue = _maxPotentiometerValue;
+	}
+	else if (_varResistorValue < _minPotentiometerValue)
+	{
+		_varResistorValue = _minPotentiometerValue;
+	}
+	_chillerLoadPercentage = ((float)_varResistorValue / (float)_maxPotentiometerValue) * 100.0;
+	setPotentiometerValue(_potentiometerAddress, _varResistorValue);
 }
 
 float Services::ChillerService::getTargetTemperature()
@@ -148,8 +185,10 @@ float Services::ChillerService::getTargetTemperature()
 bool Services::ChillerService::areSensorsMeasured()
 {
 	bool isRoomNeeded = _chillerType == ChillerType::deltaTemperature || _chillerType == ChillerType::dewPointTemperature;
+	// There is no dew point when the humidity reading failed and is 0.
 	return _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::coldCircuit) &&
-		(!isRoomNeeded || _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room));
+		(!isRoomNeeded || _temperatureService->isMeasured(Models::Enums::TemperatureSensorTarget::room)) &&
+		!isnan(getTargetTemperature());
 }
 
 bool Services::ChillerService::isTargetTemperatureReached()
@@ -162,20 +201,18 @@ bool Services::ChillerService::isTargetTemperatureReached()
 int Services::ChillerService::computePID(float _currentT, float _targetT, float _kp, float _ki, float _kd, float _dt)
 {
 	float errT = _targetT - _currentT;
-	static float integral = 0;
-	static float prevErr = 0;
-	integral += errT * _dt;
-	if (integral > _maxIntegral)
+	_integral += errT * _dt;
+	if (_integral > _maxIntegral)
 	{
-		integral = _maxIntegral;
+		_integral = _maxIntegral;
 	}
-	else if (integral < _minIntegral)
+	else if (_integral < _minIntegral)
 	{
-		integral = _minIntegral;
+		_integral = _minIntegral;
 	}
-	float D = (errT - prevErr) / _dt;
-	prevErr = errT;
-	return (errT * _kp + integral * _ki + D * _kd);
+	float D = (errT - _prevErr) / _dt;
+	_prevErr = errT;
+	return (errT * _kp + _integral * _ki + D * _kd);
 }
 
 void Services::ChillerService::handleChillerState(float pcVoltage)
@@ -196,6 +233,8 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		if (_powerButton->getLastPressMillis() > 0)
 		{
 			_state = Models::Enums::ChillerState::enabling;
+			_startWaitTimer = millis();
+			_isPcOnBeforeStart = false;
 		}
 		else
 		{
@@ -210,7 +249,33 @@ void Services::ChillerService::handleChillerState(float pcVoltage)
 		digitalWrite(_chillerSignalPin, HIGH);
 		// A press that is being passed on is always finished, whatever the temperature does.
 		bool isPressStarted = _powerSignalTimer != _oldPowerSignalTimer;
-		if (_powerButton->getLastPressMillis() > 0 &&
+		// The PC was turned on in another way, so the waiting press would turn it off.
+		bool isPcOnBeforeStart = _isDelayEnablingPc && !isPressStarted && pcVoltage > _voltmeterThreshold;
+		if (isPcOnBeforeStart && !_isPcOnBeforeStart)
+		{
+			_pcOnTimer = millis();
+		}
+		_isPcOnBeforeStart = isPcOnBeforeStart;
+		if (isPcOnBeforeStart && millis() - _pcOnTimer >= _minPcOnTime)
+		{
+			_powerButton->setLastPressMillis(0);
+			_state = Models::Enums::ChillerState::temperatureMaintaining;
+			break;
+		}
+		if (!_isDelayEnablingPc || isPressStarted || areSensorsMeasured())
+		{
+			_startWaitTimer = millis();
+		}
+		// A DS18B20 has its first measurement only at the second reading.
+		else if (millis() - _startWaitTimer >= _computePidDelay + 2 * _sensorsRequestDelay)
+		{
+			// Without heat from the PC, cooling without a measurement can cause condensation.
+			setChillerLoad(_minPotentiometerValue);
+			_powerButton->setLastPressMillis(0);
+			_state = Models::Enums::ChillerState::off;
+			break;
+		}
+		if (_powerButton->getLastPressMillis() > 0 && !isPcOnBeforeStart &&
 			(!_isDelayEnablingPc || isPressStarted || isTargetTemperatureReached()))
 		{
 			digitalWrite(_powerSignalPin, HIGH);

@@ -88,7 +88,7 @@ So, let's get acquainted with the settings:
 4. `"VoltmeterThreshold"` a voltage above this threshold value will cause the chiller to turn on, below this value it will turn off.
 5. `"VoltmeterR1"` R1 of your voltage resistive divider.
 6. `"VoltmeterR2"` R2 of your voltage resistive divider.
-7. `"StartupPcAfterFeatTargetTemperature"` `false` value enable your PC right after pushing power button. `true` value enable it only after achieving `"TargetTemperature"`.
+7. `"StartupPcAfterFeatTargetTemperature"` `false` value enable your PC right after pushing power button. `true` value enable it only after achieving `"TargetTemperature"`. If a sensor needed for this (cold circuit, for `"ChillerType": 2` and `"ChillerType": 3` also room) gives no temperature for `"ComputePidDelay"` + 2 * `"TemperatureSensorsRequestDelay"` ms, the chiller turns off and the PC does not start. Check the sensor and push the power button again. If the PC is turned on in another way while the chiller is still cooling, the push is not passed on to the PC.
 8. `"ChillerSettings"`
 
     * `"PotentiometerAddress"` decimal address of I2C digital potentiometer.

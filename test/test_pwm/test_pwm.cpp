@@ -222,6 +222,61 @@ void fullSpeedAtHighChillerLoad_turnedOff()
 	assertLoad(35);
 }
 
+// The device cools before the PC start, 0.2 °C above the target. The calculated chiller load is below
+// 60 %, but the potentiometer is at its maximum. The fan has 35 % from its load curve.
+static void coolBeforePcStart(uint32_t pressTime, int8_t limit)
+{
+	device.reset();
+	board.setDs18b20(COLD_SENSOR, 21.2);
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["StartupPcAfterFeatTargetTemperature"] = true;
+	configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = limit;
+	device.powerOn(configuration);
+	device.run(pressTime);
+	device.pressPowerButton(200);
+	device.run(6000);
+	TEST_ASSERT_TRUE(device.isChillerOn());
+	TEST_ASSERT_FALSE(device.isPowerSignalOn());
+	TEST_ASSERT_EQUAL(130, device.getPotentiometerValue());
+}
+
+// The first calculation of the chiller load takes place after 5 seconds.
+static const uint32_t PRESS_TIMES[] = { 1000, 3000, 6000, 21000 };
+
+void fullSpeedAtHighChillerLoad_coolingBeforeThePcStart()
+{
+	for (uint32_t pressTime : PRESS_TIMES)
+	{
+		coolBeforePcStart(pressTime, 60);
+		TEST_ASSERT_EQUAL(255, board.getPwm(FAN_PWM_PIN));
+	}
+}
+
+void fullSpeedAtHighChillerLoad_turnedOffWhileCoolingBeforeThePcStart()
+{
+	for (uint32_t pressTime : PRESS_TIMES)
+	{
+		coolBeforePcStart(pressTime, -1);
+		assertLoad(35);
+	}
+}
+
+void fullSpeedAtHighChillerLoad_pcIsRunning()
+{
+	DynamicJsonDocument configuration = getBaseConfiguration();
+	configuration["Data"]["PWMs"][0]["SetToMaxWhenChillerLoad"] = 60;
+	device.setPcVoltage(12);
+	device.powerOn(configuration);
+	device.run(20000);
+	TEST_ASSERT_EQUAL(45, device.getPotentiometerValue());
+	assertLoad(35);
+
+	board.setDs18b20(COLD_SENSOR, 23);
+	device.run(20000);
+	TEST_ASSERT_EQUAL(130, device.getPotentiometerValue());
+	TEST_ASSERT_EQUAL(255, board.getPwm(FAN_PWM_PIN));
+}
+
 // Requirement: Speed measurement
 
 static uint16_t measureRpm(uint16_t fallingEdges)
@@ -266,6 +321,9 @@ int main()
 	RUN_TEST(fullSpeedAtHighChillerLoad_aboveTheLimit);
 	RUN_TEST(fullSpeedAtHighChillerLoad_atTheLimit);
 	RUN_TEST(fullSpeedAtHighChillerLoad_turnedOff);
+	RUN_TEST(fullSpeedAtHighChillerLoad_coolingBeforeThePcStart);
+	RUN_TEST(fullSpeedAtHighChillerLoad_turnedOffWhileCoolingBeforeThePcStart);
+	RUN_TEST(fullSpeedAtHighChillerLoad_pcIsRunning);
 	RUN_TEST(speedMeasurement_fanIsRunning);
 	RUN_TEST(speedMeasurement_fanHasStopped);
 	return UNITY_END();
